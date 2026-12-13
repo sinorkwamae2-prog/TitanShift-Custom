@@ -1,0 +1,117 @@
+--- phase12/src/dllmain.cpp
++++ phase13/src/dllmain.cpp
+@@ -29,6 +29,7 @@
+ #include "project_stamina.h"
+ #include "project_traits.h"
+ #include "project_threat.h"
++#include "project_inheritance.h"
+ #include "project_cooldown.h"
+ #include "project_lock.h"
+ static const ts_roster::Candidate* PureExperiment(int type) {
+@@ -229,6 +230,12 @@
+ static volatile LONG g_native = 1;                          // 1: every form uses its own motion bank (script "native 0|1"); 0 or a failed load: the ordinary Titans' group 101
+ static volatile LONG g_nativeBad = 0;                       // type whose own bank could not be loaded: falls back to group 101
+ static int NativeGroup(int type) { if (const auto* c = PureExperiment(type)) return c->group; if (g_native && g_nativeBad != type) for (const ShifterDef& d : kShifters) if (d.type == type) return d.group; return 101; }
++static bool g_inheritanceEnabled=false;
++static volatile LONG g_inheritedMask=1; // reset only on DLL load; no save-game writes
++static uint32_t InheritedMask(){return (uint32_t)InterlockedCompareExchange(&g_inheritedMask,0,0);}
++static ts_inherit::Stamp InheritanceCapture(uint8_t* victim,uint8_t* scout);
++static SRWLOCK g_inheritLock=SRWLOCK_INIT;
++static ts_inherit::Ledger g_inheritPending{};
+ static volatile LONG g_shifterType = 741;                      // 0: spawn.txt decides (the Eren); otherwise the type picked with "shifter <name>" / F11
+ static uint8_t* g_tfEren = nullptr;                          // the Titan form created by the transformation
+ static uint8_t* g_spawned = nullptr;                         // the character the last spawn produced
+@@ -1469,7 +1476,11 @@
+ static KillStepFn g_killStep = nullptr; static bool g_killHooked = false; static LONG64 g_killOrigQ = 0;
+ struct Credit { uint8_t* volatile c; volatile DWORD at; }; static Credit g_credit[64] = {}; static volatile LONG g_creditAt = 0;
+ static bool SlayByForm(uint8_t* ch) {                        // a kill by the form: the Titan dies, and he is remembered so that the game counts him for the player
++    const auto candidate=g_inheritanceEnabled?InheritanceCapture(ch,g_playerChar):ts_inherit::Stamp{};
+     if (!Slay(ch)) return false;
++    if(ts_inherit::valid(candidate)){
++        AcquireSRWLockExclusive(&g_inheritLock); g_inheritPending.record(candidate,GetTickCount64()); ReleaseSRWLockExclusive(&g_inheritLock);
++    }
+     Credit& s = g_credit[(unsigned)InterlockedIncrement(&g_creditAt) & 63]; s.at = GetTickCount(); s.c = ch; return true;
+ }
+ static void KillStepHook(uint8_t* victim, uint64_t fresh) {
+@@ -1477,13 +1488,24 @@
+     if (g_killHooked && (char)fresh) for (Credit& s : g_credit) if (s.c == victim && GetTickCount() - s.at < 8000u) { s.c = nullptr; ours = true; break; }
+     uint8_t* scout = g_playerChar;
+     if (ours && scout && scout != victim) {
++        const auto candidate=g_inheritanceEnabled?InheritanceCapture(victim,scout):ts_inherit::Stamp{};
++        bool matched=false;
++        if(g_inheritanceEnabled){
++            auto key=candidate;key.victim=(uintptr_t)victim; // consume even when native identity no longer matches
++            AcquireSRWLockExclusive(&g_inheritLock);matched=g_inheritPending.take(key,GetTickCount64());ReleaseSRWLockExclusive(&g_inheritLock);
++        }
+         int team = -1; bool done = false;
+         __try {
+             if (victim[0x20b] == 1) {
+                 const uint32_t before = *(uint32_t*)(scout + 0x8c4);
+                 team = scout[0x20b]; scout[0x20b] = 0;       // (he is parked on the Titans' team while transformed; the game counts only the other side's kills)
+                 ((KilledByFn)(g_base + kRvaKilledBy))(victim, scout, 0); done = true;
+-                Log("kill credit: Titan %p counts for you (your kills %u -> %u)", victim, before, *(uint32_t*)(scout + 0x8c4));
++                const uint32_t after=*(uint32_t*)(scout + 0x8c4);
++                Log("kill credit: Titan %p counts for you (your kills %u -> %u)", victim, before, after);
++                if(matched){
++                    const auto unlocked=ts_inherit::award(candidate,InheritanceCapture(victim,scout),true,before,after);
++                    if(unlocked&&!(InterlockedOr(&g_inheritedMask,(LONG)unlocked)&unlocked))Log("inheritance: unlocked native form %d for this session",candidate.type);
++                }
+             }
+         } __except (EXCEPTION_EXECUTE_HANDLER) { Log("kill credit: the game faulted counting Titan %p", victim); done = true; }
+         __try { if (team >= 0) scout[0x20b] = (uint8_t)team; } __except (EXCEPTION_EXECUTE_HANDLER) {}
+@@ -2865,6 +2887,22 @@
+ static bool AudioEligible(uint8_t* owner) {
+     return owner && owner == g_follow && owner == g_driveChar && g_transformed && !g_tfBusy && g_drive && !g_scene && !g_scrOn && BattleMode(GameMode()) && OwnsActor(owner);
+ }
++// Observes existing kill-credit events only; never claims native actors or mutates their profile.
++static ts_inherit::Stamp InheritanceCapture(uint8_t* victim,uint8_t* scout){
++    if(!g_inheritanceEnabled||!victim||!scout||scout!=g_playerChar)return {};
++    uint8_t* owner=g_driveChar;
++    if(!AudioEligible(owner)||victim==owner||victim==scout)return {};
++    __try {
++        const auto pool=*(uintptr_t*)(owner+0xae0);
++        if(!pool||*(uintptr_t*)(scout+0xae0)!=pool||*(uintptr_t*)(victim+0xae0)!=pool||
++           *(uintptr_t*)(victim+0x8d0)!=g_base+kRvaComponentVt||victim[0x20b]!=1||
++           (*(uint64_t*)(victim+0x90)&(2ull|(1ull<<63))))return {};
++        const auto ctl=*(uintptr_t*)(victim+0xb00);
++        const int type=*(uint16_t*)(victim+0x44);
++        if(!ctl||*(uintptr_t*)ctl!=g_base+kRvaControllerVt||!ts_inherit::bit(type))return {};
++        return {(uintptr_t)victim,ctl,(uintptr_t)owner,(uintptr_t)scout,pool,(uint32_t)g_combatEpoch,type};
++    } __except(EXCEPTION_EXECUTE_HANDLER){return {};}
++}
+ #include "project_lock.inc"
+ #include "project_threat.inc"
+ static bool PickTitan(uint8_t* me, float hx, float hz, float deg, float range, float* out) {      // the Titan that lies best in this direction
+@@ -4012,9 +4050,15 @@
+     if (g_transformed) { Log("shifter: change back first (F10)"); char t[96]; _snprintf_s(t, sizeof(t), _TRUNCATE, "Press %s, then %s picks another Titan", g_keyTfN, g_keyNxN); Card("CHANGE BACK FIRST", g_padUi ? "Press both sticks in, then pick another Titan" : t, 0, 0, 1800); return; }
+     const int n = (int)(sizeof(kShifters) / sizeof(kShifters[0]));
+     int ix = -1;
+-    if (!_stricmp(name, "next") || !_stricmp(name, "prev")) { for (int i = 0; i < n; i++) if (kShifters[i].type == (g_shifterType ? g_shifterType : 741)) ix = (i + (name[0] == 'p' ? n - 1 : 1)) % n; if (ix < 0) ix = 0; }
++    if (!_stricmp(name, "next") || !_stricmp(name, "prev")) {
++        if(g_inheritanceEnabled)ix=ts_inherit::cycle(kShifters,n,g_shifterType?g_shifterType:741,!_stricmp(name,"prev"),true,InheritedMask());
++        else { for (int i = 0; i < n; i++) if (kShifters[i].type == (g_shifterType ? g_shifterType : 741)) ix = (i + (name[0] == 'p' ? n - 1 : 1)) % n; if (ix < 0) ix = 0; }
++    }
+     else for (int i = 0; i < n; i++) if (!_stricmp(name, kShifters[i].name)) ix = i;
+     if (ix < 0) { Log("shifter: unknown name '%s'", name); return; }
++    if(!ts_inherit::allowed(g_inheritanceEnabled,InheritedMask(),kShifters[ix].type)){
++        Card("FORM NOT INHERITED","Defeat this Titan with your current form first",0,0,2200);return;
++    }
+     g_shifterType = kShifters[ix].type;
+     InterlockedExchange(&g_preloadOk, 0); g_plTry = 0;           // the new form's models and animation sets have to be loaded
+     Log("shifter: the next transformation creates the %s (type %d). Its resources load in the background (about 10 s).", kShifters[ix].name, (int)g_shifterType);
+@@ -4040,6 +4084,7 @@
+ static int CooldownLeft() { if (!g_cdUntil) return 0; const LONG d = (LONG)(g_cdUntil - GetTickCount()); return d > 0 ? (int)((d + 999) / 1000) : 0; }
+ static void TransformOn() {
+     if (g_transformed) return;
++    if(!ts_inherit::allowed(g_inheritanceEnabled,InheritedMask(),g_shifterType))return;
+     if (const int left = CooldownLeft()) { char t[64]; _snprintf_s(t, sizeof(t), _TRUNCATE, "Transform again in %d s", left); Card("STILL RECOVERING", t, 0, 0, 1400); return; }
+     if (InterlockedCompareExchange(&g_tfBusy, 1, 0) != 0) return;
+     Log("transform: START");
+@@ -5060,6 +5105,7 @@
+     g_traitsEnabled = I("TitanTraits",0)==1;
+     g_threatAssist = I("TitanThreatAssist",0)==1;
+     g_threatDiagnostics = I("TitanThreatDiagnostics",0)==1;
++    g_inheritanceEnabled = I("TitanInheritance",0)==1;
+     g_cdIndicators = I("CooldownIndicators",1)!=0; g_cdNumbers = I("CooldownNumbers",1)!=0; g_cdBars = I("CooldownBars",1)!=0;
+     g_thumb = I("HandBite", 1) != 0; g_sceneOn = I("CameraScene", 1) != 0; g_roarOn = I("ArrivalRoar", 0) != 0; g_shakeOn = I("CameraShake", 1) != 0; g_stepShake = I("StepShake", 0) != 0; g_corpseOn = I("BodyStays", 1) != 0; g_plain = I("PlainTransform", 0) != 0;
+     {   char tmp[8] = ""; GetPrivateProfileStringA("TitanShift", "BlowsToKill", "", tmp, sizeof(tmp), ini);          // an ini from an older version: the new keys are added with their defaults and a line of explanation

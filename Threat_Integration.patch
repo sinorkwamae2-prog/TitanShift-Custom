@@ -1,0 +1,213 @@
+--- a/src/dllmain.cpp
++++ b/src/dllmain.cpp
+@@ -28,6 +28,7 @@
+ #include "project_combat.h"
+ #include "project_stamina.h"
+ #include "project_traits.h"
++#include "project_threat.h"
+ #include "project_cooldown.h"
+ #include "project_lock.h"
+ static const ts_roster::Candidate* PureExperiment(int type) {
+@@ -2865,9 +2866,11 @@
+     return owner && owner == g_follow && owner == g_driveChar && g_transformed && !g_tfBusy && g_drive && !g_scene && !g_scrOn && BattleMode(GameMode()) && OwnsActor(owner);
+ }
+ #include "project_lock.inc"
++#include "project_threat.inc"
+ static bool PickTitan(uint8_t* me, float hx, float hz, float deg, float range, float* out) {      // the Titan that lies best in this direction
+     float best = 1e9f; bool got = false; uint8_t* who = nullptr;
+     const auto lock=LockRead();const bool locked=lock.owner==me&&LockCurrent(lock,GetTickCount64());
++    const bool threat=g_threatAssist&&!locked&&ThreatEligible(me);
+     __try {
+         const float* mp = (const float*)(me + 0x60); const float lim = cosf(deg * 0.01745329f);
+         uint8_t* pool = *(uint8_t**)(me + 0xae0);
+@@ -2882,7 +2885,7 @@
+                 const float dx = *(float*)(c + 0x60) - mp[0], dz = *(float*)(c + 0x68) - mp[2], d = sqrtf(dx * dx + dz * dz);
+                 if (d < 100.f || d > range) continue;
+                 const float co = (dx * hx + dz * hz) / d; if (!locked && co < lim) continue;
+-                const float score = d * (2.f - co); if (score < best) { best = score; out[0] = dx / d; out[1] = dz / d; who = c; got = true; }
++                const float baseScore = d * (2.f - co); const float score = threat ? ThreatScore(c,me,pool,mp,baseScore) : baseScore; if (score < best) { best = score; out[0] = dx / d; out[1] = dz / d; who = c; got = true; }
+             }
+         }
+     } __except (EXCEPTION_EXECUTE_HANDLER) { got = false; }
+@@ -3752,7 +3755,7 @@
+                 Log("force: transition %llx requested (state was %u)", (unsigned long long)t, cur);
+             }
+             HomeFollow(g_driveChar);
+-            g_drivenAt = GetTickCount(); LockInput(dch,ctl); if (g_traceCap) TraceAt('I', g_driveChar);
++            g_drivenAt = GetTickCount(); LockInput(dch,ctl); ThreatTick(dch,ctl); if (g_traceCap) TraceAt('I', g_driveChar);
+             AskDone(cmd - 0x1520 + 0x20, false);
+             if (g_holdOff && !pureForm) *(float*)(cmd - 0x1520 + g_holdOff) = g_holdVal;
+             static LONGLONG frameQ = 0; LARGE_INTEGER fqN, fqF; QueryPerformanceCounter(&fqN); QueryPerformanceFrequency(&fqF);
+@@ -5055,6 +5058,8 @@
+     g_audioEnabled = I("TitanAudioListener",0)==1;
+     g_staminaEnabled = I("CombatStamina",0)==1;
+     g_traitsEnabled = I("TitanTraits",0)==1;
++    g_threatAssist = I("TitanThreatAssist",0)==1;
++    g_threatDiagnostics = I("TitanThreatDiagnostics",0)==1;
+     g_cdIndicators = I("CooldownIndicators",1)!=0; g_cdNumbers = I("CooldownNumbers",1)!=0; g_cdBars = I("CooldownBars",1)!=0;
+     g_thumb = I("HandBite", 1) != 0; g_sceneOn = I("CameraScene", 1) != 0; g_roarOn = I("ArrivalRoar", 0) != 0; g_shakeOn = I("CameraShake", 1) != 0; g_stepShake = I("StepShake", 0) != 0; g_corpseOn = I("BodyStays", 1) != 0; g_plain = I("PlainTransform", 0) != 0;
+     {   char tmp[8] = ""; GetPrivateProfileStringA("TitanShift", "BlowsToKill", "", tmp, sizeof(tmp), ini);          // an ini from an older version: the new keys are added with their defaults and a line of explanation
+--- /dev/null
++++ b/src/project_threat.h
+@@ -0,0 +1,42 @@
++#pragma once
++#include <cstddef>
++#include <cstdint>
++#include <cmath>
++namespace ts_threat {
++// These are observed target links, not a claim about the enemy's current attack state.
++enum class Link : unsigned { none, secondary, primary };
++inline Link link(std::uintptr_t owner,std::uintptr_t primary,std::uintptr_t secondary) {
++    if(!owner)return Link::none;
++    if(primary==owner)return Link::primary;
++    return secondary==owner?Link::secondary:Link::none;
++}
++inline float bias(float original,Link l) {
++    return l==Link::primary?original*.85f:l==Link::secondary?original*.95f:original;
++}
++inline bool validDistance(float dx,float dy,float dz) {
++    return std::isfinite(dx)&&std::isfinite(dy)&&std::isfinite(dz)&&std::fabs(dy)<=6000.f&&dx*dx+dz*dz<=144000000.f;
++}
++struct Counts {unsigned nearby=0,primary=0,secondary=0,scout=0;};
++struct Scan {
++    // Native pool exposes two lists of at most 350 entries each. Deduplicate without heap allocation.
++    std::uintptr_t seen[700]{}; std::size_t n=0; Counts counts{};
++    bool add(std::uintptr_t actor,Link toOwner,bool toScout) {
++        if(!actor||n>=700)return false;
++        for(std::size_t i=0;i<n;i++)if(seen[i]==actor)return false;
++        seen[n++]=actor; ++counts.nearby;
++        if(toOwner==Link::primary)++counts.primary;
++        else if(toOwner==Link::secondary)++counts.secondary;
++        if(toScout)++counts.scout;
++        return true;
++    }
++};
++struct Schedule {
++    std::uintptr_t owner=0,pool=0,controller=0; std::uint32_t epoch=0;std::uint64_t last=0;unsigned samples=0;
++    bool due(std::uintptr_t a,std::uintptr_t p,std::uintptr_t c,std::uint32_t e,std::uint64_t now) {
++        if(!a||!p||!c)return false;
++        if(owner!=a||pool!=p||controller!=c||epoch!=e){*this=Schedule{};owner=a;pool=p;controller=c;epoch=e;}
++        if(samples>=120||(samples&&(now<last||now-last<2000)))return false;
++        last=now;++samples;return true;
++    }
++};
++}
+--- /dev/null
++++ b/src/project_threat.inc
+@@ -0,0 +1,52 @@
++// Observes native AI target links. Does not assign targets, change teams, or spawn actors.
++static bool g_threatAssist=false,g_threatDiagnostics=false;
++static bool ThreatEligible(uint8_t* me){
++    return me && me==g_driveChar && LockActive() && OwnsActor(me) && BattleMode(GameMode());
++}
++struct ThreatObservation { ts_threat::Link owner; bool scout; };
++static bool ThreatObserve(uint8_t* c,uint8_t* me,uint8_t* pool,const float* mp,ThreatObservation* out){
++    __try {
++        if(!c||c==me||c==g_playerChar||!pool||!out||!mp)return false;
++        if(*(uint8_t**)(c+0xae0)!=pool||*(uintptr_t*)(c+0x8d0)!=g_base+kRvaComponentVt||
++           (*(uint64_t*)(c+0x90)&(2ull|(1ull<<63)))||c[0x20b]!=1||!*(uint32_t*)(c+0xc8))return false;
++        uint8_t* ctl=*(uint8_t**)(c+0xb00);
++        if(!ctl||*(uintptr_t*)ctl!=g_base+kRvaControllerVt||Dying(ctl))return false;
++        const float* p=(const float*)(c+0x60);
++        if(!ts_threat::validDistance(p[0]-mp[0],p[1]-mp[1],p[2]-mp[2]))return false;
++        const auto a=*(uintptr_t*)(c+0xb10),b=*(uintptr_t*)(c+0xb18);
++        *out={ts_threat::link((uintptr_t)me,a,b),ts_threat::link((uintptr_t)g_playerChar,a,b)!=ts_threat::Link::none};
++        return true;
++    } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
++}
++static float ThreatScore(uint8_t* c,uint8_t* me,uint8_t* pool,const float* mp,float original){
++    ThreatObservation o{};
++    return ThreatObserve(c,me,pool,mp,&o)?ts_threat::bias(original,o.owner):original;
++}
++static bool ThreatSnapshot(uint8_t* me,uint8_t* pool,const float* mp,ts_threat::Counts* result){
++    if(!me||!pool||!mp||!result)return false;
++    ts_threat::Scan scan{};
++    __try {
++        bool haveList=false;
++        for(int li=0;li<2;li++){
++            auto list=*(uint8_t**)(pool+8*li);if(!list)continue;
++            auto cnt=*(uint64_t*)(list+0xaf0);if(cnt>350)return false;haveList=true;
++            for(uint64_t i=0;i<cnt;i++){
++                auto c=*(uint8_t**)(list+8*i);ThreatObservation o{};
++                if(ThreatObserve(c,me,pool,mp,&o))scan.add((uintptr_t)c,o.owner,o.scout);
++            }
++        }
++        if(!haveList)return false;
++        *result=scan.counts;return true;
++    } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
++}
++static void ThreatTick(uint8_t* me,uint8_t* ctl){
++    if(!g_threatDiagnostics||!ThreatEligible(me))return;
++    static ts_threat::Schedule schedule;
++    __try {
++        auto pool=*(uint8_t**)(me+0xae0);
++        if(!ctl||*(uint8_t**)(me+0xb00)!=ctl||!schedule.due((uintptr_t)me,(uintptr_t)pool,(uintptr_t)ctl,(uint32_t)g_combatEpoch,GetTickCount64()))return;
++        ts_threat::Counts c{};
++        if(ThreatSnapshot(me,pool,(const float*)(me+0x60),&c))Log("AI observe: nearby=%u primary_to_form=%u secondary_to_form=%u links_to_hidden_scout=%u",c.nearby,c.primary,c.secondary,c.scout);
++        else Log("AI observe: native pool layout rejected");
++    } __except(EXCEPTION_EXECUTE_HANDLER){}
++}
+--- /dev/null
++++ b/test/project_threat_test.cpp
+@@ -0,0 +1,13 @@
++#include "../src/project_threat.h"
++#include <cassert>
++#include <cstdio>
++#include <limits>
++int main(){using namespace ts_threat;unsigned n=0;auto ck=[&](bool v){assert(v);++n;};
++ for(uintptr_t owner=0;owner<8;owner++)for(uintptr_t a=0;a<8;a++)for(uintptr_t b=0;b<8;b++)ck(link(owner,a,b)==(!owner?Link::none:a==owner?Link::primary:b==owner?Link::secondary:Link::none));
++ for(unsigned d=1;d<=25000;d++){float s=float(d);ck(bias(s,Link::none)==s);ck(bias(s,Link::primary)==s*.85f);ck(bias(s,Link::secondary)==s*.95f);ck(bias(s,Link::primary)<bias(s,Link::secondary));}
++ ck(validDistance(12000,6000,0));ck(!validDistance(12001,0,0));ck(!validDistance(0,6001,0));ck(!validDistance(std::numeric_limits<float>::quiet_NaN(),0,0));ck(!validDistance(0,0,std::numeric_limits<float>::infinity()));
++ Scan scan;ck(!scan.add(0,Link::primary,true));for(unsigned i=1;i<=700;i++){ck(scan.add(i,i%3==0?Link::primary:i%3==1?Link::secondary:Link::none,i%2==0));ck(!scan.add(i,Link::none,false));}ck(!scan.add(701,Link::primary,true));ck(scan.counts.nearby==700&&scan.counts.primary==233&&scan.counts.secondary==234&&scan.counts.scout==350);
++ Schedule s;ck(!s.due(0,2,3,4,0));ck(!s.due(1,0,3,4,0));ck(!s.due(1,2,0,4,0));ck(s.due(1,2,3,4,0));ck(!s.due(1,2,3,4,0));
++ for(unsigned i=1;i<120;i++){ck(!s.due(1,2,3,4,i*2000-1));ck(s.due(1,2,3,4,i*2000));}ck(!s.due(1,2,3,4,999999));ck(s.due(1,2,3,5,999999));ck(!s.due(1,2,3,5,999998));ck(s.due(1,2,4,5,999998));ck(s.due(1,3,4,5,999998));ck(s.due(2,3,4,5,999998));
++ printf("PASS: %u threat ranking, distance, deduplication and sample-schedule assertions\n",n);
++}
+--- /dev/null
++++ b/test/project_threat_integration_test.cpp
+@@ -0,0 +1,30 @@
++// Actual integration include + actual PickTitan body (extracted by run script).
++#include "../src/project_threat.h"
++#include <cassert>
++#include <cstdio>
++#include <cstring>
++#include <limits>
++using std::uint8_t;using std::uint32_t;using std::uint64_t;using std::uintptr_t;
++#define __try try
++#define __except(x) catch(...)
++constexpr uintptr_t kRvaComponentVt=0x1234,kRvaControllerVt=0x5678;uintptr_t g_base=0;
++uint8_t *g_driveChar=nullptr,*g_playerChar=nullptr,*g_aimTgt=nullptr;
++uint32_t g_combatEpoch=1;uint64_t now=0;bool active=true,owned=true,battle=true;unsigned logs=0;
++uint64_t GetTickCount64(){return now;}bool LockActive(){return active;}bool OwnsActor(uint8_t* c){return owned&&c==g_driveChar;}int GameMode(){return 10;}bool BattleMode(int){return battle;}bool Dying(uint8_t*c){return c[8]!=0;}void Log(const char*,...){++logs;}
++struct LockSnapshot{uint8_t* owner;uint8_t* target;uint8_t* ctl;};LockSnapshot lock{};LockSnapshot LockRead(){return lock;}bool LockCurrent(LockSnapshot s,uint64_t){return active&&s.owner==g_driveChar&&s.target;}
++#include "../src/project_threat.inc"
++#include "pick_titan_extracted.h"
++struct Actor {alignas(8) uint8_t mem[0xb20]={};alignas(8) uint8_t ctl[0x40]={};void init(void* pool,float x,float z){*(void**)(mem+0xae0)=pool;*(uintptr_t*)(mem+0x8d0)=kRvaComponentVt;*(void**)(mem+0xb00)=ctl;*(uintptr_t*)ctl=kRvaControllerVt;mem[0x20b]=1;*(uint32_t*)(mem+0xc8)=100;*(float*)(mem+0x60)=x;*(float*)(mem+0x68)=z;}void target(Actor* a,Actor* b=nullptr){*(void**)(mem+0xb10)=a?a->mem:nullptr;*(void**)(mem+0xb18)=b?b->mem:nullptr;}};
++int main(){unsigned n=0;auto ck=[&](bool v){assert(v);++n;};Actor player,scout,a,b,c;alignas(8) uint8_t list1[0xaf8]={},list2[0xaf8]={};void* pool[2]={list1,list2};auto p=(uint8_t*)pool;player.init(pool,0,0);scout.init(pool,0,100);a.init(pool,0,1000);b.init(pool,0,1100);c.init(pool,0,3000);g_driveChar=player.mem;g_playerChar=scout.mem;player.mem[0x20b]=0;*(uint64_t*)(scout.mem+0x90)=2;
++ auto entries=[&](){*(void**)list1=a.mem;*(void**)(list1+8)=b.mem;*(void**)(list1+16)=scout.mem;*(void**)(list1+24)=player.mem;*(uint64_t*)(list1+0xaf0)=4;*(void**)list2=b.mem;*(void**)(list2+8)=c.mem;*(uint64_t*)(list2+0xaf0)=2;};entries();b.target(&player);c.target(&scout,&player);
++ auto mp=(float*)(player.mem+0x60);ts_threat::Counts counts{};ck(ThreatSnapshot(player.mem,p,mp,&counts));ck(counts.nearby==3&&counts.primary==1&&counts.secondary==1&&counts.scout==1);
++ float heading[2];auto pick=[&](){g_aimTgt=nullptr;ck(PickTitan(player.mem,0,1,35,5000,heading));return g_aimTgt;};ck(pick()==a.mem);g_threatAssist=true;ck(pick()==b.mem);lock={player.mem,a.mem,a.ctl};ck(pick()==a.mem);lock={};active=false;ck(pick()==a.mem);active=true;battle=false;ck(pick()==a.mem);battle=true;owned=false;ck(pick()==a.mem);owned=true;
++ b.target(nullptr,&player);ck(pick()==a.mem);b.target(&player);*(uint32_t*)(b.mem+0xc8)=0;ck(pick()==a.mem);*(uint32_t*)(b.mem+0xc8)=100;*(uint64_t*)(b.mem+0x90)=1ull<<63;ck(pick()==a.mem);*(uint64_t*)(b.mem+0x90)=0;*(void**)(b.mem+0xae0)=nullptr;ck(pick()==a.mem);*(void**)(b.mem+0xae0)=p;*(uintptr_t*)(b.mem+0x8d0)=0;ck(pick()==a.mem);*(uintptr_t*)(b.mem+0x8d0)=kRvaComponentVt;b.ctl[8]=1;ck(pick()==a.mem);b.ctl[8]=0;ck(pick()==b.mem);
++ *(float*)(b.mem+0x60)=1100;*(float*)(b.mem+0x68)=0;ck(pick()==a.mem);*(float*)(b.mem+0x60)=0;*(float*)(b.mem+0x68)=1100;
++ // Snapshot reads only: compare all mocked native actors and pool lists before/after.
++ Actor copies[]={player,scout,a,b,c};uint8_t before1[sizeof list1],before2[sizeof list2];memcpy(before1,list1,sizeof list1);memcpy(before2,list2,sizeof list2);
++ ThreatTick(player.mem,player.ctl);ck(logs==0);g_threatDiagnostics=true;ThreatTick(player.mem,player.ctl);ck(logs==1);now=1999;ThreatTick(player.mem,player.ctl);ck(logs==1);now=2000;ThreatTick(player.mem,player.ctl);ck(logs==2);active=false;now=4000;ThreatTick(player.mem,player.ctl);ck(logs==2);active=true;ThreatTick(player.mem,player.ctl);ck(logs==3);++g_combatEpoch;ThreatTick(player.mem,player.ctl);ck(logs==4);ThreatTick(player.mem,b.ctl);ck(logs==4);
++ ck(memcmp(&player,&copies[0],sizeof player)==0&&memcmp(&scout,&copies[1],sizeof scout)==0&&memcmp(&a,&copies[2],sizeof a)==0&&memcmp(&b,&copies[3],sizeof b)==0&&memcmp(&c,&copies[4],sizeof c)==0);ck(memcmp(list1,before1,sizeof list1)==0&&memcmp(list2,before2,sizeof list2)==0);
++ *(uint64_t*)(list2+0xaf0)=351;counts={99,99,99,99};ck(!ThreatSnapshot(player.mem,p,mp,&counts));ck(counts.nearby==99);entries();
++ printf("PASS: %u actual threat observer and PickTitan integration assertions with synthetic native pools\n",n);
++}
+--- /dev/null
++++ b/test/run_threat_tests.py
+@@ -0,0 +1,12 @@
++from pathlib import Path
++import tempfile, subprocess, os
++root=Path(__file__).resolve().parents[1]
++with tempfile.TemporaryDirectory() as tmp:
++    src=(root/'src/dllmain.cpp').read_text()
++    start=src.index('static bool PickTitan(')
++    end=src.index('// Held keys first',start)
++    (Path(tmp)/'pick_titan_extracted.h').write_text(src[start:end])
++    for name in ('project_threat_test','project_threat_integration_test'):
++        out=Path(tmp)/name
++        subprocess.run([os.environ.get('CXX','g++'),'-std=c++17','-O2','-I',tmp,str(root/'test'/f'{name}.cpp'),'-o',str(out)],check=True)
++        subprocess.run([str(out)],check=True)

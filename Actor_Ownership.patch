@@ -1,0 +1,334 @@
+--- phase2/src/dllmain.cpp
++++ phase3/src/dllmain.cpp
+@@ -24,6 +24,7 @@
+ 
+ #include "project_tuning.h"
+ #include "project_roster.h"
++#include "project_actor_identity.h"
+ static const ts_roster::Candidate* PureExperiment(int type) {
+ #ifdef TS_PURE_EXPERIMENT
+     const auto* c = ts_roster::find(type);
+@@ -225,17 +226,35 @@
+ static volatile LONG g_shifterType = 741;                      // 0: spawn.txt decides (the Eren); otherwise the type picked with "shifter <name>" / F11
+ static uint8_t* g_tfEren = nullptr;                          // the Titan form created by the transformation
+ static uint8_t* g_spawned = nullptr;                         // the character the last spawn produced
+-// A character that is one of "my" Titan forms: every Eren (740 / 741), plus the character the mod itself created when another shifter type is chosen.
+-// (A natural Armored Titan of the mission is NOT one of mine, so it keeps its AI.)
++// Ownership is issued only by our own completed native spawn, never by a Titan type.
++// One active spawn is supported here; companion registries need native lifetime research.
++static SRWLOCK g_ownedLock = SRWLOCK_INIT;
++static ts_actor::Identity g_owned = {};
++static void ForgetOwned(const void* ch = nullptr) {
++    AcquireSRWLockExclusive(&g_ownedLock);
++    if (!ch || g_owned.actor == (uintptr_t)ch) g_owned = {};
++    ReleaseSRWLockExclusive(&g_ownedLock);
++}
++static bool PublishOwned(uint8_t* ch, void* pool, uint16_t type, int stage) {
++    const ts_actor::Identity candidate = {(uintptr_t)ch, (uintptr_t)pool, type};
++    bool ok = false;
++    __try { ok = ch && ts_actor::publishable(candidate, stage, *(uint16_t*)(ch + 0x44) == type, *(void**)(ch + 0xae0) == pool, *(uintptr_t*)(ch + 0x8d0) == g_base + kRvaComponentVt); }
++    __except (EXCEPTION_EXECUTE_HANDLER) { ok = false; }
++    if (!ok) return false;
++    AcquireSRWLockExclusive(&g_ownedLock); g_owned = candidate; ReleaseSRWLockExclusive(&g_ownedLock);
++    return true;
++}
++static bool OwnsActor(uint8_t* ch) {
++    if (!ch) return false;
++    AcquireSRWLockShared(&g_ownedLock); const ts_actor::Identity own = g_owned; ReleaseSRWLockShared(&g_ownedLock);
++    if (own.actor != (uintptr_t)ch) return false;
++    __try { return ts_actor::matches(own, (uintptr_t)ch, *(uintptr_t*)(ch + 0xae0), *(uint16_t*)(ch + 0x44), *(uintptr_t*)(ch + 0x8d0) == g_base + kRvaComponentVt, (*(uint64_t*)(ch + 0x90) >> 63) != 0); }
++    __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
++}
+ static bool IsShifterChar(uint8_t* ch, uint16_t t) {
+-#ifdef TS_PURE_EXPERIMENT
+-    return ts_roster::owned(ch, t, g_spawned, g_tfEren, (int)g_shifterType);
+-#else
+-    if (t == 741 || t == 740) return true;
+-    return g_shifterType && t == (uint16_t)g_shifterType && (ch == g_spawned || ch == g_tfEren || ch == g_atkEren);
+-#endif
++    __try { return OwnsActor(ch) && *(uint16_t*)(ch + 0x44) == t; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+ }
+-static volatile LONG g_passive = 1;   // 1: every Titan form of mine (Eren 740 / 741, or the chosen shifter) is made to forget its target before each update
++static volatile LONG g_passive = 1;   // suppress AI only on our published spawn
+ static volatile LONG g_protect = 1;   // 1: the player's Scout is refilled to full health each update
+ static volatile LONG g_clears = 0, g_clearFaults = 0, g_refills = 0;
+ 
+@@ -395,7 +414,7 @@
+         InterlockedCompareExchangePointer(&g_pending, nullptr, character) == character)
+         { ApplyMove((uint8_t*)character); if (character == g_atkEren) g_govReset = 1; }
+     if (g_drive) GateTick((uint8_t*)character); else if (g_sleepCtl) WakeScout();      // however the transformation ended, the Scout never stays asleep
+-    if (g_drive && character == g_atkEren) { FrameTime(dt); __try { StepRecTick((uint8_t*)character); WallTick((uint8_t*)character, true); } __except (EXCEPTION_EXECUTE_HANDLER) {} Govern((uint8_t*)character); NukeTick((uint8_t*)character); } else if (!g_drive && g_srOn) StepRecOff();
++    if (g_drive && character == g_atkEren && OwnsActor((uint8_t*)character)) { FrameTime(dt); __try { StepRecTick((uint8_t*)character); WallTick((uint8_t*)character, true); } __except (EXCEPTION_EXECUTE_HANDLER) {} Govern((uint8_t*)character); NukeTick((uint8_t*)character); } else if (!g_drive && g_srOn) StepRecOff();
+     if (*(uint64_t*)((uint8_t*)character + 0x90) & 2) {
+         WallTick((uint8_t*)character, false);
+         const LONG rq = g_probeReq ? InterlockedExchange(&g_probeReq, 0) : 0; const float* at = (const float*)((uint8_t*)(g_drive && g_atkEren ? g_atkEren : character) + 0x60); if (rq == 2) ScanStart(at); else if (rq) ProbeRound(at); ScanRow();
+@@ -417,7 +436,7 @@
+                 }
+             }
+             if (g_passive && IsShifterChar(ch, t) && !(ch == g_atkEren && g_runOn)) ClearTarget(ch);
+-            if (g_erenGod && ch == g_atkEren) {                // the driven Eren cannot be killed: his HP gauge (kind 0) stays full
++            if (g_erenGod && ch == g_atkEren && OwnsActor(ch)) {                // the driven Eren cannot be killed: his HP gauge (kind 0) stays full
+                 uint8_t* ctl = *(uint8_t**)(ch + 0xb00);
+                 uint8_t* g = ctl ? *(uint8_t**)(ctl + 0x360) : nullptr;
+                 if (g_hpOn && g_drive && ctl && HealthTick(ch, ctl)) {}
+@@ -736,7 +755,7 @@
+ 
+ // A spawn is requested from the worker thread but carried out inside the game's own
+ // once-per-frame spawner tick, the same place the game creates Titans itself.
+-static volatile LONG g_spawnState = 0;        // 0 idle, 1 requested, 2 done
++static volatile LONG g_spawnState = 0;        // 0 idle, 1 requested, 2 done, 3 executing, 4 abandoned
+ static void*    g_spawnPool = nullptr;        // the pool the player belongs to; must match the tick's
+ static uint16_t g_spawnType = 0;
+ // The game loads these with aligned 16-byte moves, so they must be 16-byte aligned.
+@@ -766,16 +785,17 @@
+ static uint16_t TypeGroup(uint16_t type);
+ static bool PureNativeRowsMatch(int type);
+ 
+-static void DoSpawn(void* pool) {
+-    g_spawned = nullptr;
++static uint8_t* DoSpawn(void* pool) {
++    g_spawned = nullptr; ForgetOwned();
++    const uint16_t requestedType = g_spawnType; const int requestedGroup = g_spawnGroup;
+     g_stage = 0;
+     g_excCode = 0;
+-    if (pool != g_spawnPool) { g_spawnWhy = "the spawner's pool is not the player's pool"; return; }
+-    if (PureExperiment(g_spawnType) && (!PureNativeRowsMatch(g_spawnType) || g_spawnGroup)) { g_spawnWhy = "pure candidate native rows changed; spawn refused"; return; }
++    if (pool != g_spawnPool) { g_spawnWhy = "the spawner's pool is not the player's pool"; return nullptr; }
++    if (PureExperiment(requestedType) && (!PureNativeRowsMatch(requestedType) || requestedGroup)) { g_spawnWhy = "pure candidate native rows changed; spawn refused"; return nullptr; }
+     __try {
+         g_stage = 1;
+         uint8_t* c = ((AllocFn)(g_base + kRvaAlloc))(pool, 1);
+-        if (!c) { g_spawnWhy = "no free character slot"; return; }
++        if (!c) { g_spawnWhy = "no free character slot"; return nullptr; }
+         g_spawned = c;
+         g_stage = 2;
+         // The same fields the game's wave spawner writes before it applies the type.
+@@ -788,17 +808,20 @@
+         *(uint8_t*)(c + 0x58) = 0xff;
+         memcpy(c, g_spawnPos, 16);
+         g_stage = 3;
+-        if (g_spawnGroup) SetTypeGroup(g_spawnType, (uint16_t)g_spawnGroup);
+-        ((SetTypeFn)(g_base + kRvaSetType))(c, g_spawnType, 0, 0);
++        if (requestedGroup) SetTypeGroup(requestedType, (uint16_t)requestedGroup);
++        ((SetTypeFn)(g_base + kRvaSetType))(c, requestedType, 0, 0);
+         g_stage = 4;
+         *(uint32_t*)(c + 0xb8) |= 0x1000;
+         *(uint64_t*)(c + 0x90) |= 1;
+         ((FinishFn)(g_base + kRvaFinish))(c, 0xffff, 0, 0, g_spawnPos, g_spawnFace);
+         g_stage = 5;
++        if (!PublishOwned(c, pool, requestedType, g_stage)) { g_spawnWhy = "spawn identity not established"; return nullptr; }
+         g_spawnWhy = "ok";
++        return c;
+     } __except (SpawnFilter(GetExceptionInformation())) {
+         g_spawnWhy = "the game faulted while creating the character";
+     }
++    return nullptr;
+ }
+ 
+ // ---------------------------------------------------------------- profile preload
+@@ -1251,8 +1274,13 @@
+         InterlockedExchange(&g_preState, 2);
+     }
+     if (g_spawnState == 1 && InterlockedCompareExchange(&g_spawnState, 3, 1) == 1) {
+-        DoSpawn(pool);
+-        InterlockedExchange(&g_spawnState, 2);
++        uint8_t* created = DoSpawn(pool);
++        if (InterlockedCompareExchange(&g_spawnState, 2, 3) == 4) {
++            // Worker timed out while the native function was executing. No worker adoption.
++            if (created) { RequestDespawn(created); ForgetOwned(created); }
++            g_spawned = nullptr;
++            InterlockedExchange(&g_spawnState, 0);
++        }
+     }
+     g_poolTickOrig(pool);
+ }
+@@ -2055,14 +2083,18 @@
+ // Creates one character of the type in spawn.txt in front of you, through the game's own spawn calls.
+ static bool g_spawnSameFacing = false;
+ static float g_gapOverrideM = -1.f;                  // >0: spawn this many metres in front of the player instead of spawn.txt's gap (transformation)
+-static void SpawnTest(bool quiet = false) {
++static uint8_t* SpawnTest(bool quiet = false) {
++    if (g_drive || InterlockedCompareExchange(&g_spawnState, 0, 2) == 3 || g_spawnState != 0) {
++        Log("spawn: active driver or native request; refusing another"); return nullptr;
++    }
++    g_spawned = nullptr;
+     const int type = ReadSpawnType();
+     if (g_gapOverrideM > 0.f) g_spawnGapM = g_gapOverrideM;
+-    if (type < 0 || type >= 0x47e) { Log("spawn: type %d is outside the type table", type); return; }
+-    if (!g_poolHooked) { Log("spawn: the spawner hook is not installed"); return; }
++    if (type < 0 || type >= 0x47e) { Log("spawn: type %d is outside the type table", type); return nullptr; }
++    if (!g_poolHooked) { Log("spawn: the spawner hook is not installed"); return nullptr; }
+     std::vector<Char> v = Collect();
+     const Char* p = FindPlayer(v);
+-    if (!p) { Log("spawn: no player found (%zu characters updating)", v.size()); return; }
++    if (!p) { Log("spawn: no player found (%zu characters updating)", v.size()); return nullptr; }
+ 
+     float fx = p->face[0], fz = p->face[2];
+     float len = sqrtf(fx * fx + fz * fz);
+@@ -2084,9 +2116,11 @@
+     InterlockedExchange(&g_spawnState, 1);
+     for (int i = 0; i < 300 && g_spawnState != 2; i++) Sleep(10);
+     if (g_spawnState != 2) {
+-        InterlockedCompareExchange(&g_spawnState, 0, 1);
+-        Log("spawn: the game did not run the spawner tick within 3 s (state %ld), nothing created", g_spawnState);
+-        return;
++        const LONG queued = InterlockedCompareExchange(&g_spawnState, 0, 1);
++        if (queued == 1) { Log("spawn: unstarted request cancelled"); return nullptr; }
++        const LONG running = InterlockedCompareExchange(&g_spawnState, 4, 3);
++        if (running != 2) { Log("spawn: native call not finished; completed actor will be discarded by game thread"); return nullptr; }
++        // Completion won the race against the timeout: consume it normally.
+     }
+     InterlockedExchange(&g_spawnState, 0);
+     Log("spawn: %s (reached stage %d of 5: 1 alloc, 2 fields, 3 set type, 4 finish)", g_spawnWhy, g_stage);
+@@ -2095,8 +2129,8 @@
+             (unsigned long long)(g_excAddr - g_base), (unsigned long long)g_excInfo[0], (unsigned long long)g_excInfo[1]);
+     uint8_t* c = g_spawned;
+     LogPoolCounts("after", g_spawnPool);
+-    if (!c) return;
+-    if (quiet) return;
++    if (!c) return nullptr;
++    if (quiet) return OwnsActor(c) ? c : nullptr;
+     LogDetail("just created", c);
+     Sleep(500);  LogDetail("after 0.5 s", c);
+     Sleep(2000); LogDetail("after 2.5 s", c);
+@@ -2108,6 +2142,7 @@
+         after.size(), (unsigned)TypeGroup(g_spawnType));
+     Log("  guard: %ld null reads skipped so far at exe+0x%llx, %ld other access violations logged", g_guardHits,
+         (unsigned long long)kGuardRva, g_vehUnknown);
++    return OwnsActor(c) ? c : nullptr;
+ }
+ 
+ // Registers and loads the profile of the type in spawn.txt, then reports what changed. Creates no character.
+@@ -3247,7 +3282,7 @@
+ static void GateTick(uint8_t* ch) {                        // before a character's update
+     __try {
+         uint8_t* ctl = *(uint8_t**)(ch + 0xb00); if (!ctl || *(uintptr_t*)ctl != g_base + kRvaControllerVt) return;
+-        if (ch == g_driveChar) { InterlockedOr64((volatile LONG64*)(ctl + 0xb8), 1ll << 27); InterlockedAnd64((volatile LONG64*)(ctl + 0xb8), ~(1ll << 56)); if (g_pureSlot) *g_pureSlot = g_pure ? ctl : nullptr; if (g_camSlot) *g_camSlot = ctl; if (g_hit) g_hit->form = ctl; if (g_aimSlot) *g_aimSlot = ch; if (g_carry) g_carry->ctl = ctl; }
++        if (ch == g_driveChar && OwnsActor(ch)) { InterlockedOr64((volatile LONG64*)(ctl + 0xb8), 1ll << 27); InterlockedAnd64((volatile LONG64*)(ctl + 0xb8), ~(1ll << 56)); if (g_pureSlot) *g_pureSlot = g_pure ? ctl : nullptr; if (g_camSlot) *g_camSlot = ctl; if (g_hit) g_hit->form = ctl; if (g_aimSlot) *g_aimSlot = ch; if (g_carry) g_carry->ctl = ctl; }
+         else if (ch == g_playerChar && g_scoutSleep && CtlType(ctl) == g_playerType) { if (g_hit) g_hit->scout = ctl; GateSleep(ctl); FeelNothing(ctl); InterlockedIncrement(&g_sleepN); if (g_drivePin) PinScout(ctl); HideScout(ctl, ch); }
+     } __except (EXCEPTION_EXECUTE_HANDLER) {}
+ }
+@@ -3627,7 +3662,7 @@
+         uint8_t* dch = g_driveChar; uint8_t* pch = g_playerChar;
+         uint8_t* dctl = dch ? *(uint8_t**)(dch + 0xb00) : nullptr;      // the game may replace a character's controller; follow the character, not a cached pointer
+         uint8_t* pctlNow = pch ? *(uint8_t**)(pch + 0xb00) : nullptr;
+-        if (ctl == dctl && CtlType(ctl) == g_driveType) {
++        if (ctl == dctl && OwnsActor(dch) && CtlType(ctl) == g_driveType) {
+             const auto* pureForm = PureExperiment(CharType(dch));
+             if (pureForm) { g_forceT = 0; g_atkForce = 0; PureProbeTick(*pureForm, cmd - 0x1520 + 0x20, dch); }
+             if (g_forceT) {                                               // test hook: ask the motion machine to start this transition (conditions are skipped)
+@@ -3825,9 +3860,9 @@
+     g_camH = 0.f;
+     g_follow = nullptr;
+     g_atkHeld = 0; g_atkTarget = nullptr;
+-    if (g_atkActive && g_atkSavedTeam >= 0 && g_driveChar) SetTeam(g_driveChar, g_atkSavedTeam);   // never leave the Eren on the Scouts' team
++    if (g_atkActive && g_atkSavedTeam >= 0 && OwnsActor(g_driveChar)) SetTeam(g_driveChar, g_atkSavedTeam);   // never leave the Eren on the Scouts' team
+     g_atkActive = 0; g_atkSavedTeam = -1;
+-    if (g_savedTeam >= 0 && g_driveChar) SetTeam(g_driveChar, g_savedTeam);
++    if (g_savedTeam >= 0 && OwnsActor(g_driveChar)) SetTeam(g_driveChar, g_savedTeam);
+     if (g_stepN) Log("step: %ld frames, root motion of the clips %.1f m, moved %.1f m", g_stepN, g_stepOwn, g_stepMade);
+     Log("drive: OFF. frames driven %ld, Scout frames frozen %ld, Scout moved %ld times, faults %ld, team restored to %d", g_driveFrames, g_freezeFrames, g_pinFrames, g_inputFaults, g_savedTeam);
+     g_savedTeam = -1;
+@@ -3945,23 +3980,22 @@
+         if (!g_preloadOk) { Log("transform: preload failed, nothing created"); break; }
+         g_spawned = nullptr;
+         g_gapOverrideM = 1.f; g_spawnSameFacing = true;
+-        SpawnTest(true);
++        uint8_t* e = SpawnTest(true);
+         g_gapOverrideM = -1.f; g_spawnSameFacing = false;
+-        uint8_t* e = g_spawned;
+-        if (!e) { Log("transform: the spawn produced no character"); break; }
++        if (!e || !OwnsActor(e)) { Log("transform: no owned character was established"); break; }
+         bool body = false; for (int i = 0; i < 120 && !(body = HasBody(e)); i++) Sleep(25);
+         if (!body) {
+-            Log("transform: the new Titan has no body (his 3D model was not there yet); taking him back and trying once more"); RequestDespawn(e); g_spawned = nullptr; Sleep(400);
++            Log("transform: the new Titan has no body (his 3D model was not there yet); taking him back and trying once more"); RequestDespawn(e); ForgetOwned(e); g_spawned = nullptr; Sleep(400);
+             InterlockedExchange(&g_preloadOk, 0); AsyncPreloadTest(); if (!g_preloadOk) { Log("transform: preload failed, nothing created"); break; }
+-            g_gapOverrideM = 1.f; g_spawnSameFacing = true; SpawnTest(true); g_gapOverrideM = -1.f; g_spawnSameFacing = false; e = g_spawned; if (!e) { Log("transform: the spawn produced no character"); break; }
++            g_gapOverrideM = 1.f; g_spawnSameFacing = true; e = SpawnTest(true); g_gapOverrideM = -1.f; g_spawnSameFacing = false; if (!e || !OwnsActor(e)) { Log("transform: no owned character was established"); break; }
+             for (int i = 0; i < 120 && !(body = HasBody(e)); i++) Sleep(25); Log("transform: second try, body %s", body ? "there" : "still missing");
+         }
+         for (int i = 0; i < 150; i++) {                  // wait (4.5 s at most) until the game has given him a controller
+             if (ErenAlive(e)) { uint8_t* ctl = *(uint8_t**)(e + 0xb00); if (*(uintptr_t*)ctl == g_base + kRvaControllerVt) break; }
+             Sleep(30);
+         }
+-        if (!ErenAlive(e) || (PureExperiment(me->type) && (!body || g_stage != 5 || CharType(e) != me->type))) {
+-            Log("transform: character never became active or experimental body missing"); if (PureExperiment(me->type)) { RequestDespawn(e); g_spawned = nullptr; } break;
++        if (!ErenAlive(e) || !OwnsActor(e) || (PureExperiment(me->type) && (!body || g_stage != 5 || CharType(e) != me->type))) {
++            Log("transform: character never became active or experimental body missing"); if (OwnsActor(e)) RequestDespawn(e); ForgetOwned(e); g_spawned = nullptr; break;
+         }
+         g_tfEren = e;
+         InterlockedExchange(&g_hideDepth, g_hideDefault);
+@@ -3981,9 +4015,7 @@
+         { char t[160]; const char* nm = "Eren"; for (const ShifterDef& d : kShifters) if (d.type == (int)*(uint16_t*)(e + 0x44)) nm = d.name; _snprintf_s(t, sizeof(t), _TRUNCATE, "Titan mod: you are the %s - %s changes back", nm, g_keyTfN); Cue(1, 0, t); }
+     } while (false);
+     if (!g_transformed) { SceneEnd(); ArmRelease(); SlowGate(false);
+-#ifdef TS_PURE_EXPERIMENT
+-        g_spawned = nullptr; g_tfEren = nullptr;
+-#endif
++        ForgetOwned(); g_spawned = nullptr; g_tfEren = nullptr;
+     } else g_armMode = 0;
+     g_tcUntil = GetTickCount() + 6000;
+     TfMarkDone();
+@@ -4006,8 +4038,10 @@
+     __try { if (g_graceScout && *(uintptr_t*)(g_graceScout + 0x8d0) == g_base + kRvaComponentVt && (*(uint64_t*)(g_graceScout + 0x90) & 2)) { SetTeam(g_graceScout, g_graceTeam); Log("transform: the Titans see the Scout again"); } } __except (EXCEPTION_EXECUTE_HANDLER) {}
+     g_graceScout = nullptr;
+ }
++static void TransformLost(float lx, float ly, float lz);
+ static void TransformOff(bool scene = false) {      // scene: a cutscene or a loading screen takes over - no show, the Scout is left where the game has him, no wait before the next time
+     if (!g_transformed || InterlockedCompareExchange(&g_tfBusy, 1, 0) != 0) return;
++    if (!OwnsActor(g_tfEren)) { TransformLost(0.f, 0.f, 0.f); InterlockedExchange(&g_tfBusy, 0); return; }
+     Log("transform: REVERT");
+     g_anchorTall = 0.80f * (g_camH > 0.f ? g_camH : 2200.f); g_anchorChar = g_tfEren;
+     uint8_t* e = g_tfEren; const float H = g_camH > 0.f ? g_camH : 2200.f; uint16_t eType = 0; __try { if (e) eType = *(uint16_t*)(e + 0x44); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+@@ -4038,13 +4072,11 @@
+         RequestDespawn(e);                                 // the Titan is removed by the game's own reaper
+         const DWORD t0 = GetTickCount();
+         while (GetTickCount() - t0 < 4000 && ErenAlive(e)) Sleep(50);
+-        if (ErenAlive(e)) { Log("transform: the Eren is still there after 4 s (despawn refused), moving him far away"); MoveCharTo(e, ex + 500000.f, ey, ez); }
+-        else Log("transform: the Eren was removed by the game (%.2f s)", (GetTickCount() - t0) / 1000.0);
++        if (ErenAlive(e) && OwnsActor(e)) { Log("transform: the Eren is still there after 4 s (despawn refused), moving him far away"); MoveCharTo(e, ex + 500000.f, ey, ez); }
++        else Log("transform: Titan no longer owned or alive after %.2f s; no relocation", (GetTickCount() - t0) / 1000.0);
+     }
+     g_tfEren = nullptr; g_hpFor = nullptr; g_bUntil = 0;
+-#ifdef TS_PURE_EXPERIMENT
+-    g_spawned = nullptr;
+-#endif
++    ForgetOwned(); g_spawned = nullptr;
+     InterlockedExchange(&g_transformed, 0);
+     if (g_cdSec > 0 && !scene) g_cdUntil = (GetTickCount() + (DWORD)g_cdSec * 1000u) | 1u;
+     InterlockedExchange(&g_tfBusy, 0);
+@@ -4071,9 +4103,7 @@
+     g_scoutTeamSaved = -1;
+     if (scoutWith) MoveCharTo(sc, lx, ly + 100.f, lz);
+     g_tfEren = nullptr; g_hpFor = nullptr; g_bUntil = 0;
+-#ifdef TS_PURE_EXPERIMENT
+-    g_spawned = nullptr;
+-#endif
++    ForgetOwned(); g_spawned = nullptr;
+     InterlockedExchange(&g_transformed, 0);
+     if (g_cdSec > 0) g_cdUntil = (GetTickCount() + (DWORD)g_cdSec * 1000u) | 1u;
+ }
+@@ -4087,11 +4117,9 @@
+     if (g_drive) DriveOff();
+     if (sc && g_scoutTeamSaved >= 0) SetTeam(sc, g_scoutTeamSaved);
+     g_scoutTeamSaved = -1;
+-    if (e) RequestDespawn(e);
++    if (OwnsActor(e)) RequestDespawn(e);
+     g_tfEren = nullptr;
+-#ifdef TS_PURE_EXPERIMENT
+-    g_spawned = nullptr;
+-#endif
++    ForgetOwned(); g_spawned = nullptr;
+     InterlockedExchange(&g_transformed, 0);
+ }
+ 
+@@ -4104,7 +4132,7 @@
+     const Char* p = FindPlayer(v);
+     if (!p) { g_plSeen = nullptr; return; }
+     if (p->team == 1 && !g_ssHid && !g_graceUntil) { SetTeam(p->b, 0); Log("the Scout %p was left on the Titans' team (an old copy of the mod was swapped out while transformed): back to team 0", p->b); }
+-    if (p->b != g_plSeen) { g_plSeen = p->b; g_plSince = now; g_preloadOk = 0; g_plTry = 0; g_nativeBad = 0; CorpseForget(); Log("auto preload: a new Scout %p, loading the Eren in 8 s", p->b); return; }
++    if (p->b != g_plSeen) { ForgetOwned(); g_spawned = nullptr; g_plSeen = p->b; g_plSince = now; g_preloadOk = 0; g_plTry = 0; g_nativeBad = 0; CorpseForget(); Log("auto preload: a new Scout %p, loading the Eren in 8 s", p->b); return; }
+     if (g_preloadOk || now - g_plSince < 4000 || (g_plTry && now - g_plTry < 8000)) return;
+     { static LONG lt = 0; const LONG t = g_poolTicks; const bool run = t != lt; lt = t; if (!run) return; }      // hub or pause: nothing to load into yet
+     g_plTry = now;

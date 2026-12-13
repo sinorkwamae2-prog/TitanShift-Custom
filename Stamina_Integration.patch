@@ -1,0 +1,115 @@
+--- /mnt/data/roster_phase9/TitanShift_Roster_Phase9/src/dllmain.cpp	2026-12-13 18:34:56.072381674 +0000
++++ src/dllmain.cpp	2026-12-13 18:37:38.654471094 +0000
+@@ -26,6 +26,7 @@
+ #include "project_roster.h"
+ #include "project_actor_identity.h"
+ #include "project_combat.h"
++#include "project_stamina.h"
+ #include "project_cooldown.h"
+ #include "project_lock.h"
+ static const ts_roster::Candidate* PureExperiment(int type) {
+@@ -3019,6 +3020,17 @@
+ // Game update writes aligned deadlines; panel reads atomically. Timers survive form changes.
+ static volatile LONG64 g_moveDeadline[60] = {};
+ static bool g_cdIndicators = true, g_cdNumbers = true, g_cdBars = true;
++// Opt-in; all budget writes on the owned character update path.
++static bool g_staminaEnabled=false;
++static ts_stamina::Budget g_stamina;
++static volatile LONG g_staminaPercent=100;
++static void StaminaPublish(){InterlockedExchange(&g_staminaPercent,g_stamina.percent());}
++static void StaminaFrame(uint8_t* me,int type,float dt){
++    if(!g_staminaEnabled)return;
++    g_stamina.bind((uintptr_t)me,(uint32_t)g_combatEpoch);
++    if(!g_run.on)g_stamina.finish(); // a failed request before run publication cannot strand energy
++    g_stamina.tick(dt,g_run.on||g_jumping,type);StaminaPublish();
++}
+ static unsigned MoveGroup(const FormAtk* f, int row) {
+     return f && row >= 0 && row < kMoves && f->m[row].vk ? ts_cooldown::group(f->type,row,f->m[row].key,f->m[row].name) : 0;
+ }
+@@ -3040,14 +3052,24 @@
+     if (pure && (!ts_roster::hasAttacks(*pure) || g_atkForce || kind < 1 || kind > 4)) return false;
+     const FormAtk* f = (pure || NativeGroup(type) != 101) ? AtkOf(type) : nullptr;
+     uint32_t id = (uint32_t)g_atkForce; const int row = kind - 1; const unsigned cdGroup = MoveGroup(f,row); if (MoveLeft(cdGroup,GetTickCount64())) return false; kind = 1; const bool first = row < 0 && g_roarAsk; if (first) { id = (uint32_t)InterlockedExchange(&g_roarAsk, 0); kind = 4; }
++    float staminaPrice=0.f;
+     if (f && row >= 0 && row < kMoves && f->m[row].ids[0]) {
+         const AtkMove& m = f->m[row]; kind = m.kind; int n = 0; while (n < 6 && m.ids[n]) n++;
+         static DWORD last[kMoves] = {}; if (GetTickCount() - last[row] > 2500) g_comboIx[row] = 0; last[row] = GetTickCount();          // a combo starts with its first blow again after a pause
+-        if (!id) id = m.ids[g_comboIx[row]++ % n];
++        if (!id) {
++            const uint32_t next=m.ids[g_comboIx[row] % n];
++            if(g_staminaEnabled && !pure && !g_atkForce && !first && kind>=1 && kind<=3){
++                staminaPrice=ts_stamina::cost(type,kind,ts_combat::rawWeight(next),cdGroup!=0);
++                if(!g_stamina.allows(staminaPrice))return false;
++            }
++            id=m.ids[g_comboIx[row]++ % n];
++        }
+     }
+     if (!id) { if (f || first) return false; id = 2010125; }                                // ordinary Titan set: reach and grab
+     const uint64_t t = pure ? PureDirectTransition(slot0, *pure, id) : FindTransitionTo(slot0, id);
+     if (!t) { Log("attack: no way into state %u from here", id); return false; }
++    if(staminaPrice>0.f){if(!g_stamina.reserve(staminaPrice,id))return false;StaminaPublish();}
++    else if(g_staminaEnabled){g_stamina.finish();StaminaPublish();}
+     if (f && row >= 0 && row < kMoves && !strcmp(f->m[row].name, "Berserk")) BerserkStart();
+     float w0 = 0.45f, w1 = 0.9f; const HitInfo* hi = nullptr; __try { hi = HitOf(type, *(int*)(*(uint8_t**)(t + 0xd8) + 4), id); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+     if (const auto* c = PureExperiment(type)) {
+@@ -3080,6 +3102,7 @@
+ static bool g_locoBreak = false;                             // the recovery after a blow may be cut short by walking off
+ static int g_redoN = 0; static volatile DWORD g_redoT = 0;      // a weapon change that a fall broke off (the old weapon is dissolved, the new one not made yet) begins again as soon as he stands; at most twice (NOTES 57)
+ static void AttackEnd(uint8_t* me) {
++    if(g_staminaEnabled){g_stamina.finish();StaminaPublish();}
+     if (g_barsOn) { g_barsOn = 0; BarsOn(false); }
+     if (g_run.on && g_run.kind == 5) { if (g_run.hit) g_redoN = 0; else if (g_run.seen && g_redoN < 2) { g_redoN++; g_redoT = GetTickCount() + 2500; } }
+     g_purePending = 0; g_run.on = false; g_runOn = 0; g_pace = 1.f; g_headDone = true; g_moveHot = -1;
+@@ -3112,6 +3135,7 @@
+     uint32_t cur = 0; int clip = 0; uint8_t* nd = nullptr;
+     __try { nd = *(uint8_t**)slot0; if (nd) { cur = *(uint32_t*)nd; clip = *(int*)(nd + 4); } } __except (EXCEPTION_EXECUTE_HANDLER) { nd = nullptr; }
+     const bool pending = g_openW != nullptr; const int type = BaseOf((int)*(uint16_t*)(me + 0x44)); const FormAtk* ff = AtkOf(type);
++    if(g_staminaEnabled){g_stamina.observe(cur,pending);StaminaPublish();}
+     const float all = (GetTickCount() - g_run.start) / 1000.f;
+     bool land = false;
+     if (const auto* c = PureExperiment(type)) {
+@@ -3717,6 +3741,7 @@
+                 const float l = sqrtf(ax * ax + az * az); g_stick[0] = l > 1e-3f ? ax / l : 0.f; g_stick[1] = l > 1e-3f ? az / l : 0.f;
+             }
+             WpnTick(ctl, BaseOf(g_driveType)); WpnSync(ctl, BaseOf(g_driveType), g_run.on); PoiseTick(BaseOf(g_driveType));
++            StaminaFrame(dch,BaseOf(g_driveType),fdt);
+             const bool fighting = AttackFrame(cmd - 0x1520 + 0x20, g_driveChar, fdt, moveHeld);
+             if (g_driveClear) ClearTarget(g_driveChar);   // the AI thinks before this point; forget whatever it just picked
+             {
+@@ -4310,7 +4335,7 @@
+     FxCtx marker; bool markerShown=false;
+     FxCtx c; c.wnd = CreateWindowExA(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, "STATIC", "", WS_POPUP, 0, 0, 16, 16, nullptr, nullptr, GetModuleHandleA(nullptr), nullptr);
+     int type = 0, lw = 0, lh = 0, hot = -2, fam = 0, la = -1, lx = 0, ly = 0, lcw = 0, lch = 0; bool redrew = true; LONG wpn = 0; float al = 0.f, dim = 1.f; bool shown = false; DWORD act = GetTickCount();      // dim: the panel stays quiet (60 %) while no move was played for a while
+-    bool previousLock=false; unsigned priorTicks[kMoves] = {}; int priorBars[kMoves] = {}; bool priorTimed[kMoves] = {};
++    int previousStamina=-1; bool previousLock=false; unsigned priorTicks[kMoves] = {}; int priorBars[kMoves] = {}; bool priorTimed[kMoves] = {};
+     while (!g_panelQuitReq) {
+         PumpMsgs();
+         __try {
+@@ -4322,14 +4347,17 @@
+             const int fm = (int)g_padUi; const LONG wp = g_wpn;
+             PanelRow r[kMoves + 5] = {}; int na = 0; const int n = PanelRows(ty, r, kMoves + 4, fm, &na);
+             const bool locked=LockIsOn();
++            const int stamina=g_staminaEnabled?(int)InterlockedCompareExchange(&g_staminaPercent,0,0):-1;
+             bool timeChanged = false; for (int j=0;j<kMoves;j++) {
+                 const bool timed = j<na && r[j].timed; const unsigned ticks = timed ? r[j].ticks : 0; const int bar = timed ? r[j].bar : -1;
+                 timeChanged |= timed!=priorTimed[j] || ticks!=priorTicks[j] || bar!=priorBars[j];
+             }
+             const bool changed = locked!=previousLock || ty != type || W != lw || H != lh || ht != hot || fm != fam || wp != wpn;
+-            if (changed || timeChanged) {
++            if (changed || timeChanged || stamina!=previousStamina) {
+                 if(changed) act = GetTickCount(); const char* nm = "TITAN"; for (int i = 0; i < (int)(sizeof(kShifters) / sizeof(kShifters[0])); i++) if (kShifters[i].type == ty) nm = kShifters[i].title;
+-                char title[160]; _snprintf_s(title,sizeof(title),_TRUNCATE,"%s %s",locked?"[LOCK ON]":"[LOCK OFF]",nm);
++                char title[160]; if(stamina>=0)_snprintf_s(title,sizeof(title),_TRUNCATE,"%s %s | STA %d%%",locked?"[LOCK ON]":"[LOCK OFF]",nm,stamina);
++                else _snprintf_s(title,sizeof(title),_TRUNCATE,"%s %s",locked?"[LOCK ON]":"[LOCK OFF]",nm);
++                previousStamina=stamina;
+                 PanelLay L; PanelLayout(H, title, r, na, n - na, L); if (!FxDib(c, L.w, L.h)) { Sleep(500); continue; }
+                 PanelDraw(c, L, title, r, na, n - na, ht, locked?1:0); previousLock=locked; if (g_fxDump && (ty != type || fm != fam)) FxWriteBmp(c, 80 + ty / 10 % 10); type = ty; lw = W; lh = H; hot = ht; fam = fm; redrew = true; wpn = wp;
+                 for(int j=0;j<kMoves;j++){priorTimed[j]=j<na&&r[j].timed;priorTicks[j]=priorTimed[j]?r[j].ticks:0;priorBars[j]=priorTimed[j]?r[j].bar:-1;}
+@@ -4998,6 +5026,7 @@
+     g_hpOn = I("Health", 1) != 0; g_hpArmor = (std::min)(50.f, (std::max)(0.2f, F("Toughness", 4.f))); g_hpRegen = (std::min)(0.2f, (std::max)(0.f, F("Regen", 1.2f) / 100.f)); g_cdSec = (std::min)(120, (std::max)(0, I("Cooldown", 8))); g_bSec = (std::min)(120, (std::max)(5, I("BerserkSeconds", 25)));
+     g_panelOn = I("Panel", 1) != 0; g_dmgOn = I("DamageNumbers", 1) != 0;
+     g_audioEnabled = I("TitanAudioListener",0)==1;
++    g_staminaEnabled = I("CombatStamina",0)==1;
+     g_cdIndicators = I("CooldownIndicators",1)!=0; g_cdNumbers = I("CooldownNumbers",1)!=0; g_cdBars = I("CooldownBars",1)!=0;
+     g_thumb = I("HandBite", 1) != 0; g_sceneOn = I("CameraScene", 1) != 0; g_roarOn = I("ArrivalRoar", 0) != 0; g_shakeOn = I("CameraShake", 1) != 0; g_stepShake = I("StepShake", 0) != 0; g_corpseOn = I("BodyStays", 1) != 0; g_plain = I("PlainTransform", 0) != 0;
+     {   char tmp[8] = ""; GetPrivateProfileStringA("TitanShift", "BlowsToKill", "", tmp, sizeof(tmp), ini);          // an ini from an older version: the new keys are added with their defaults and a line of explanation

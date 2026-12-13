@@ -1,0 +1,17 @@
+type,native_action_group,rows,clip_5510,clip_5525,clip_5515,clip_5530,status
+500,20,116,0,0,0,0,no matching reach clips; do not borrow
+501,21,137,0,0,0,0,no matching reach clips; do not borrow
+502,22,223,0,0,0,0,no matching reach clips; do not borrow
+510,21,137,0,0,0,0,no matching reach clips; do not borrow
+520,21,137,0,0,0,0,no matching reach clips; do not borrow
+531,23,151,0,0,0,0,no matching reach clips; do not borrow
+532,24,145,0,0,0,0,no matching reach clips; do not borrow
+533,25,154,0,0,0,0,no matching reach clips; do not borrow
+580,30,111,0,0,0,0,no matching reach clips; do not borrow
+600,23,151,0,0,0,0,no matching reach clips; do not borrow
+620,24,145,0,0,0,0,no matching reach clips; do not borrow
+640,25,154,0,0,0,0,no matching reach clips; do not borrow
+650,26,123,0,0,0,0,no matching reach clips; do not borrow
+660,201,459,2,2,2,2,prior lab mapping; runtime unverified
+670,28,131,1,1,1,1,prior lab mapping; runtime unverified
+680,29,92,0,0,0,0,no matching reach clips; do not borrow

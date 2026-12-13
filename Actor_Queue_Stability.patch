@@ -1,0 +1,213 @@
+--- a/src/dllmain.cpp
++++ b/src/dllmain.cpp
+@@ -25,6 +25,7 @@
+ #include "project_tuning.h"
+ #include "project_roster.h"
+ #include "project_actor_identity.h"
++#include "project_actor_queue.h"
+ #include "project_combat.h"
+ #include "project_stamina.h"
+ #include "project_traits.h"
+@@ -84,34 +85,61 @@
+ static void* volatile g_pending = nullptr;
+ // Characters to be removed: UpdateHook sets bit 63 of char+0x90 ("remove me") on them, the game's own post-update step (FUN_142940780) puts them into the pool's
+ // removal queue, the reaper (FUN_1429509f0) runs the destructor chain and frees the slot (NOTES section 13). The Titan vanishes at once, nothing is left behind.
+-static void* volatile g_despawn[8] = {};
++static SRWLOCK g_actorQueueLock = SRWLOCK_INIT;
++static ts_actor::Queue<8> g_despawn;
++static ts_actor::Queue<16> g_die;
++static constexpr uint64_t kActorRequestTTL = 2000;
++static ts_actor::Identity ActorSnapshot(const void* ptr) {
++    ts_actor::Identity id{};
++    __try {
++        const auto* ch = (const uint8_t*)ptr;
++        if (ch && *(const uintptr_t*)(ch+0x8d0)==g_base+kRvaComponentVt && !(*(const uint64_t*)(ch+0x90)>>63))
++            id={(uintptr_t)ch,*(const uintptr_t*)(ch+0xae0),*(const uint16_t*)(ch+0x44)};
++    } __except (EXCEPTION_EXECUTE_HANDLER) { id={}; }
++    return id;
++}
++template<size_t N> static bool ActorEnqueue(ts_actor::Queue<N>& queue,const ts_actor::Identity& id) {
++    AcquireSRWLockExclusive(&g_actorQueueLock);
++    const bool ok=queue.push(id,GetTickCount64(),kActorRequestTTL);
++    ReleaseSRWLockExclusive(&g_actorQueueLock);return ok;
++}
++template<size_t N> static bool ActorConsume(ts_actor::Queue<N>& queue,const void* ch) {
++    AcquireSRWLockExclusive(&g_actorQueueLock);
++    const bool ok=queue.contains((uintptr_t)ch) && queue.take((uintptr_t)ch,ActorSnapshot(ch),GetTickCount64(),kActorRequestTTL);
++    ReleaseSRWLockExclusive(&g_actorQueueLock);return ok;
++}
++static void ActorRequestsClear(){
++    AcquireSRWLockExclusive(&g_actorQueueLock);g_despawn.clear();g_die.clear();ReleaseSRWLockExclusive(&g_actorQueueLock);
++}
+ // A Titan struck down by the form dies the game's own way (NOTES 55): FUN_142aedb90(controller) empties his health and runs the whole death. Writing 0 into the health alone, as the mod did before, leaves him
+ // walking about with no health at all. It is called from the character's own update.
+-static const uintptr_t kRvaDie = 0x2aedb90; typedef void (*DieFn)(void*); static void* volatile g_die[16] = {}; static volatile LONG g_dieN = 0, g_dieFaults = 0;
++static const uintptr_t kRvaDie = 0x2aedb90; typedef void (*DieFn)(void*); static volatile LONG g_dieN = 0, g_dieFaults = 0;
+ static bool Dying(uint8_t* ctl) { __try { uint8_t* h = *(uint8_t**)(ctl + 0x2e0); return (*(uint64_t*)(ctl + 0xb8) >> 50 & 1) || (h && h[0x72d]); } __except (EXCEPTION_EXECUTE_HANDLER) { return true; } }
+ static bool Slay(uint8_t* ch) {                              // true: he goes down now; false: already dying, asked for already, or one the game does not let die
+     __try {
+         uint8_t* ctl = *(uint8_t**)(ch + 0xb00); if (!ctl || Dying(ctl)) return false;
+         uint8_t* rec = *(uint8_t**)(ctl + 0x2f0); if (!rec || (*(uint32_t*)(rec + 0xb8) & 0x100)) return false;
+-        for (void* volatile& d : g_die) if (d == ch) return false;
+-        for (void* volatile& d : g_die) if (!InterlockedCompareExchangePointer(&d, ch, nullptr)) return true;
++        return ActorEnqueue(g_die,ActorSnapshot(ch));
+     } __except (EXCEPTION_EXECUTE_HANDLER) {}
+     return false;
+ }
+ static void FallNow(uint8_t* ctl);
+ static void DieTick(uint8_t* ch) {
+-    for (void* volatile& d : g_die) if (d == ch && InterlockedCompareExchangePointer(&d, nullptr, ch) == ch) {
++    if (ActorConsume(g_die,ch)) {
+         __try { uint8_t* ctl = *(uint8_t**)(ch + 0xb00); 
+-            if (ctl && !Dying(ctl) && *(uint8_t**)(ctl + 0x2e0)) {
++            if (ctl && *(uintptr_t*)ctl == g_base+kRvaControllerVt && !Dying(ctl) && *(uint8_t**)(ctl + 0x2e0)) {
++                uint8_t* rec = *(uint8_t**)(ctl + 0x2f0);
++                if (!rec || (*(uint32_t*)(rec+0xb8)&0x100)) return; // mission protection may have changed after enqueue
++                static const uint8_t sig[14] = { 0x48, 0x81, 0xEC, 0x98, 0, 0, 0, 0x48, 0x8B, 0x81, 0xF0, 0x02, 0, 0 };
++                if (memcmp((const void*)(g_base+kRvaDie),sig,14)) return; // check BEFORE any health or motion write
+                 uint8_t* g = *(uint8_t**)(ctl + 0x360); if (g && (*(uint32_t*)(ctl + 0x1f4) & 0x800)) for (int i = 0; i < 10; i++) if (*(g + 0x1ce8 + i * 0x2c) == 0) { *(float*)(g + 0x1cc0 + i * 0x2c) = 0.f; break; }
+-                static const uint8_t sig[14] = { 0x48, 0x81, 0xEC, 0x98, 0, 0, 0, 0x48, 0x8B, 0x81, 0xF0, 0x02, 0, 0 }; if (!memcmp((const void*)(g_base + kRvaDie), sig, 14)) ((DieFn)(g_base + kRvaDie))(ctl); InterlockedIncrement(&g_dieN); FallNow(ctl);
++                ((DieFn)(g_base + kRvaDie))(ctl); InterlockedIncrement(&g_dieN); FallNow(ctl);
+             }
+         } __except (EXCEPTION_EXECUTE_HANDLER) { InterlockedIncrement(&g_dieFaults); }
+     }
+ }
+ static void RequestDespawn(void* ch) {
+-    for (int i = 0; i < 8; i++) if (g_despawn[i] == ch) return;
+-    for (int i = 0; i < 8; i++) if (InterlockedCompareExchangePointer(&g_despawn[i], ch, nullptr) == nullptr) return;
++    ActorEnqueue(g_despawn,ActorSnapshot(ch));
+ }   // character to move on its next update
+ static float          g_target[3];
+ 
+@@ -445,8 +473,7 @@
+         const LONG rq = g_probeReq ? InterlockedExchange(&g_probeReq, 0) : 0; const float* at = (const float*)((uint8_t*)(g_drive && g_atkEren ? g_atkEren : character) + 0x60); if (rq == 2) ScanStart(at); else if (rq) ProbeRound(at); ScanRow();
+     }
+     CorpseTick((uint8_t*)character, false); DieTick((uint8_t*)character);
+-    for (int i = 0; i < 8; i++)
+-        if (g_despawn[i] == character && InterlockedCompareExchangePointer(&g_despawn[i], nullptr, character) == character)
++    if (ActorConsume(g_despawn,character))
+             __try { InterlockedOr64((volatile LONG64*)((uint8_t*)character + 0x90), (LONG64)0x8000000000000000ull); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+     {
+         uint8_t* ch = (uint8_t*)character;
+@@ -1266,7 +1293,7 @@
+     { static int seen = -2; if (mode != seen) { seen = mode; Log("game mode %d (%s)", mode, battle ? "a battle: Titans can appear" : "no battle: Titans stay off"); } }
+     { static int play = -2; if (mode != 14 && mode != play) {            // 14 is the pause menu: the mission goes on behind it
+         const bool scene = mode >= 0 && (mode <= 3 || mode == 5 || mode == 27 || mode == 28 || (mode == 12 && play >= 0 && BattleMode(play)));      // loading, the screen before a mission, back at headquarters
+-        if (scene && g_transformed) InterlockedExchange(&g_sceneCut, 2); play = mode; } }
++        if (scene) { ActorRequestsClear(); if (g_transformed) InterlockedExchange(&g_sceneCut, 2); } play = mode; } }
+     if(mode!=14)EffBattle(battle);
+     if (!battle) { g_poolTickOrig(pool); return; }          // headquarters and menus: nothing is loaded or created there
+     InterlockedIncrement(&g_poolTicks); g_gameTid = GetCurrentThreadId(); if (kDevTools && g_hangTest) { const LONG ms = InterlockedExchange(&g_hangTest, 0); Log("test: holding the game's step for %ld ms", ms); Sleep((DWORD)ms); } g_beatAt = GetTickCount(); g_noteStep = 1; EffTick(); g_noteStep = 2; SndTick(); g_noteStep = 3; BlurTick(); g_noteStep = 4; ScTick(); g_noteStep = 5; SceneTick(); g_noteStep = 0;
+@@ -4260,8 +4287,8 @@
+     std::vector<Char> v = Collect();
+     const Char* p = FindPlayer(v);
+     if (!p) { g_plSeen = nullptr; return; }
+-    if (p->team == 1 && !g_ssHid && !g_graceUntil) { SetTeam(p->b, 0); Log("the Scout %p was left on the Titans' team (an old copy of the mod was swapped out while transformed): back to team 0", p->b); }
+-    if (p->b != g_plSeen) { ForgetOwned(); g_spawned = nullptr; g_plSeen = p->b; g_plSince = now; g_preloadOk = 0; g_plTry = 0; g_nativeBad = 0; CorpseForget(); Log("auto preload: a new Scout %p, loading the Eren in 8 s", p->b); return; }
++    // Never force the native player team outside an owned transformation.
++    if (p->b != g_plSeen) { ActorRequestsClear(); ForgetOwned(); g_spawned = nullptr; g_plSeen = p->b; g_plSince = now; g_preloadOk = 0; g_plTry = 0; g_nativeBad = 0; CorpseForget(); Log("auto preload: a new Scout %p, loading the Eren in 8 s", p->b); return; }
+     if (g_preloadOk || now - g_plSince < 4000 || (g_plTry && now - g_plTry < 8000)) return;
+     { static LONG lt = 0; const LONG t = g_poolTicks; const bool run = t != lt; lt = t; if (!run) return; }      // hub or pause: nothing to load into yet
+     g_plTry = now;
+--- /dev/null
++++ b/src/project_actor_queue.h
+@@ -0,0 +1,41 @@
++#pragma once
++#include "project_actor_identity.h"
++#include <cstddef>
++namespace ts_actor {
++inline bool same(const Identity& a,const Identity& b) {
++    return a.actor && a.pool && a.actor==b.actor && a.pool==b.pool && a.type==b.type;
++}
++// Called under the native integration's lock. Requests expire rather than being
++// carried across a long pause. Identity does not prove native allocation generation.
++template<std::size_t N> struct Queue {
++    struct Entry { Identity id{}; std::uint64_t at{}; };
++    Entry entries[N]{};
++    void clear(){ for(auto& e:entries)e={}; }
++    void prune(std::uint64_t now,std::uint64_t ttl){
++        for(auto& e:entries)if(e.id.actor && (now<e.at || now-e.at>=ttl))e={};
++    }
++    bool push(const Identity& id,std::uint64_t now,std::uint64_t ttl){
++        prune(now,ttl);
++        if(!id.actor || !id.pool || !ttl)return false;
++        for(auto& e:entries)if(e.id.actor==id.actor){
++            if(same(e.id,id))return false; // do not refresh an old request
++            e={}; // same address, different observed actor
++        }
++        for(auto& e:entries)if(!e.id.actor){e={id,now};return true;}
++        return false;
++    }
++    bool contains(std::uintptr_t address) const {
++        if(!address)return false;
++        for(const auto& e:entries)if(e.id.actor==address)return true;
++        return false;
++    }
++    bool take(std::uintptr_t address,const Identity& current,std::uint64_t now,std::uint64_t ttl){
++        prune(now,ttl);
++        if(!address)return false;
++        for(auto& e:entries)if(e.id.actor==address){
++            const bool ok=same(e.id,current);e={};return ok;
++        }
++        return false;
++    }
++};
++}
+--- /dev/null
++++ b/test/project_actor_queue_test.cpp
+@@ -0,0 +1,14 @@
++#include "../src/project_actor_queue.h"
++#include <cassert>
++#include <cstdio>
++#include <limits>
++using namespace ts_actor;
++int main(){unsigned n=0;auto ck=[&](bool b){assert(b);++n;};Queue<8> q; const Identity a{1,2,3}, b{1,2,4}, c{1,5,3};
++for(uint64_t t=0;t<100000;t+=3){
++ q.clear();ck(!q.push({},t,2000));ck(!q.push({1,0,3},t,2000));ck(!q.push(a,t,0));ck(q.push(a,t,2000));ck(q.contains(1));ck(!q.push(a,t+1999,2000));ck(q.take(1,a,t+1999,2000));ck(!q.take(1,a,t+1999,2000));
++ ck(q.push(a,t,2000));ck(!q.take(1,b,t+1,2000));ck(!q.contains(1));ck(q.push(a,t,2000));ck(!q.take(1,c,t+1,2000));ck(q.push(a,t,2000));ck(!q.take(1,a,t+2000,2000));ck(q.push(a,t,2000));ck(q.push(b,t+1,2000));ck(q.take(1,b,t+2,2000));
++ for(uintptr_t i=1;i<=8;i++)ck(q.push({i,2,3},t,2000));ck(!q.push({9,2,3},t,2000));ck(q.push({9,2,3},t+2000,2000));q.clear();ck(!q.contains(9));
++}
++q.clear();ck(q.push(a,100,2000));ck(!q.take(1,a,99,2000));ck(q.push(a,std::numeric_limits<uint64_t>::max()-10,2000));ck(!q.take(1,a,1,2000));
++printf("PASS: %u actor queue assertions (identity, duplicates, expiry, capacity, clear, clock regression)\n",n);
++}
+--- /dev/null
++++ b/test/project_actor_queue_integration_test.cpp
+@@ -0,0 +1,24 @@
++#include <cstdint>
++#include <cstring>
++#include <cassert>
++#include <cstdio>
++#include <mutex>
++#include "../src/project_actor_queue.h"
++using LONG=int32_t;using SRWLOCK=std::mutex;
++#define SRWLOCK_INIT {}
++#define __try try
++#define __except(x) catch(...)
++#define EXCEPTION_EXECUTE_HANDLER 0
++static uintptr_t g_base=0;static constexpr uintptr_t kRvaComponentVt=0x12345,kRvaControllerVt=0x23456;
++static uint64_t now=1000;static unsigned falls=0;
++uint64_t GetTickCount64(){return now;}void AcquireSRWLockExclusive(SRWLOCK*p){p->lock();}void ReleaseSRWLockExclusive(SRWLOCK*p){p->unlock();}void InterlockedIncrement(volatile LONG*p){++*p;}
++#include "actor_queue_extracted.h"
++static void FallNow(uint8_t*){++falls;}
++int main(){unsigned n=0;auto ck=[&](bool b){assert(b);++n;};alignas(8) uint8_t a[0xb20]={},ctl[0x400]={},rec[0xc0]={},health[0x800]={},gauge[0x2000]={};
++*(uintptr_t*)(a+0x8d0)=kRvaComponentVt;*(uintptr_t*)(a+0xae0)=123;*(uint16_t*)(a+0x44)=741;*(uint8_t**)(a+0xb00)=ctl;*(uintptr_t*)ctl=kRvaControllerVt;*(uint8_t**)(ctl+0x2f0)=rec;*(uint8_t**)(ctl+0x2e0)=health;
++RequestDespawn(a);ck(ActorConsume(g_despawn,a));ck(!ActorConsume(g_despawn,a));RequestDespawn(a);*(uint16_t*)(a+0x44)=740;ck(!ActorConsume(g_despawn,a));*(uint16_t*)(a+0x44)=741;RequestDespawn(a);*(uintptr_t*)(a+0xae0)=124;ck(!ActorConsume(g_despawn,a));RequestDespawn(a);now+=2000;ck(!ActorConsume(g_despawn,a));RequestDespawn(a);ActorRequestsClear();ck(!ActorConsume(g_despawn,a));RequestDespawn(a);*(uint64_t*)(a+0x90)=1ull<<63;ck(!ActorConsume(g_despawn,a));*(uint64_t*)(a+0x90)=0;*(uintptr_t*)(a+0x8d0)=0;RequestDespawn(a);ck(!ActorConsume(g_despawn,a));*(uintptr_t*)(a+0x8d0)=kRvaComponentVt;
++ck(Slay(a));ck(!Slay(a));*(uint32_t*)(rec+0xb8)=0x100;DieTick(a);ck(falls==0&&g_dieN==0);ck(!Slay(a));*(uint32_t*)(rec+0xb8)=0;ck(Slay(a));*(uintptr_t*)ctl=0;DieTick(a);ck(falls==0&&g_dieN==0);*(uintptr_t*)ctl=kRvaControllerVt;
++// Build a mapped stand-in for the exe so a bad signature cannot cause a real native call.
++static uint8_t exe[0x2aee000]={};g_base=(uintptr_t)exe;*(uintptr_t*)(a+0x8d0)=g_base+kRvaComponentVt;*(uintptr_t*)ctl=g_base+kRvaControllerVt;*(uint8_t**)(ctl+0x360)=gauge;*(uint32_t*)(ctl+0x1f4)=0x800;*(float*)(gauge+0x1cc0)=123.f;ck(Slay(a));DieTick(a);ck(*(float*)(gauge+0x1cc0)==123.f&&falls==0&&g_dieN==0);ck(!ActorConsume(g_die,a));ck(Slay(a));ActorRequestsClear();ck(!ActorConsume(g_die,a));
++printf("PASS: %u extracted queue/death integration assertions (synthetic native memory, no native calls)\n",n);
++}
+--- /dev/null
++++ b/test/run_actor_queue_tests.py
+@@ -0,0 +1,11 @@
++from pathlib import Path
++import os,subprocess,tempfile
++root=Path(__file__).resolve().parents[1]
++s=(root/'src/dllmain.cpp').read_text()
++with tempfile.TemporaryDirectory() as t:
++    t=Path(t)
++    (t/'actor_queue_extracted.h').write_text(s[s.index('static SRWLOCK g_actorQueueLock'):s.index('static float          g_target')])
++    for name in ('project_actor_queue_test','project_actor_queue_integration_test'):
++        out=t/name
++        subprocess.run([os.environ.get('CXX','g++'),'-std=c++17','-O2','-pthread','-I',str(t),str(root/'test'/f'{name}.cpp'),'-o',str(out)],check=True)
++        subprocess.run([str(out)],check=True)

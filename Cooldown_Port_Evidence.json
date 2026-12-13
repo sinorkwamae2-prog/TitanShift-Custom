@@ -1,0 +1,1020 @@
+{
+  "v016_sha256": "47dafa24f24d26e642556de52d7f6f96931dda6f01128daf1f86853e9116c029",
+  "group_rva": "0xd60ec",
+  "duration_rva": "0xd61dc",
+  "verified_binding_slots": 240,
+  "mapped_moves": 126,
+  "timed_moves": 79,
+  "groups": 59,
+  "note": "Durations from v0.16 DLL, not older CSV; source names/key order verified against CSV.",
+  "rows": [
+    {
+      "profile": 741,
+      "row": 0,
+      "key": "M1",
+      "name": "Punch combo",
+      "group": 0,
+      "milliseconds": 0
+    },
+    {
+      "profile": 741,
+      "row": 1,
+      "key": "M2",
+      "name": "Overhead smash",
+      "group": 0,
+      "milliseconds": 0
+    },
+    {
+      "profile": 741,
+      "row": 2,
+      "key": "Q",
+      "name": "Hardened fist",
+      "group": 1,
+      "milliseconds": 6000
+    },
+    {
+      "profile": 741,
+      "row": 3,
+      "key": "E",
+      "name": "High kick",
+      "group": 2,
+      "milliseconds": 3000
+    },
+    {
+      "profile": 741,
+      "row": 4,
+      "key": "R",
+      "name": "Crystal spikes",
+      "group": 3,
+      "milliseconds": 10000
+    },
+    {
+      "profile": 741,
+      "row": 5,
+      "key": "F",
+      "name": "Punch rush",
+      "group": 4,
+      "milliseconds": 5000
+    },
+    {
+      "profile": 741,
+      "row": 6,
+      "key": "C",
+      "name": "Power hook",
+      "group": 5,
+      "milliseconds": 3000
+    },
+    {
+      "profile": 741,
+      "row": 7,
+      "key": "X",
+      "name": "Ground breaker",
+      "group": 6,
+      "milliseconds": 10000
+    },
+    {
+      "profile": 741,
+      "row": 8,
+      "key": "1",
+      "name": "Roar",
+      "group": 0,
+      "milliseconds": 0
+    },
+    {
+      "profile": 741,
+      "row": 9,
+      "key": "2",
+      "name": "Berserk",
+      "group": 7,
+      "milliseconds": 45000
+    },
+    {
+      "profile": 710,
+      "row": 0,
+      "key": "M1",
+      "name": "Punch and elbow",
+      "group": 0,
+      "milliseconds": 0
+    },
+    {
+      "profile": 710,
+      "row": 1,
+      "key": "M2",
+      "name": "Heavy combo",
+      "group": 0,
+      "milliseconds": 0
+    },
+    {
+      "profile": 710,
+      "row": 2,
+      "key": "Q",
+      "name": "Ground punch",
+      "group": 8,
+      "milliseconds": 3000
+    },
+    {
+      "profile": 710,
+      "row": 3,
+      "key": "E",
+      "name": "Leaping knee",
+      "group": 9,
+      "milliseconds": 3000
+    },
+    {
+      "profile": 710,
+      "row": 4,
+      "key": "R",
+      "name": "Roar",
+      "group": 0,
+      "milliseconds": 0
+    },
+    {
+      "profile": 710,
+      "row": 5,
+      "key": "F",
+      "name": "Armored charge",
+      "group": 10,
+      "milliseconds": 8000
+    },
+    {
+      "profile": 710,
+      "row": 6,
+      "key": "C",
+      "name": "Double fist slam",
+      "group": 11,
+      "milliseconds": 3000
+    },
+    {
+      "profile": 710,
+      "row": 7,
+      "key": "X",
+      "name": "Charging punch",
+      "group": 12,
+      "milliseconds": 5000
+    },
+    {
+      "profile": 710,
+      "row": 8,
+      "key": "1",
+      "name": "Shoulder ram",
+      "group": 13,
+      "milliseconds": 5000
+    },
+    {
+      "profile": 710,
+      "row": 9,
+      "key": "2",
+      "name": "Leaping punch",
+      "group": 14,
+      "milliseconds": 4000
+    },
+    {
+      "profile": 710,
+      "row": 10,
+      "key": "3",
+      "name": "Leaping slam",
+      "group": 15,
+      "milliseconds": 8000
+    },
+    {
+      "profile": 710,
+      "row": 11,
+      "key": "4",
+      "name": "Diving tackle",
+      "group": 16,
+      "milliseconds": 8000
+    },
+    {
+      "profile": 710,
+      "row": 12,
+      "key": "5",
+      "name": "Second charge",
+      "group": 10,
+      "milliseconds": 8000
+    },
+    {
+      "profile": 700,
+      "row": 0,
+      "key": "M1",
+      "name": "Stomp",
+      "group": 0,
+      "milliseconds": 0
+    },
+    {
+      "profile": 700,
+      "row": 1,
+      "key": "M2",
+      "name": "Arm sweep",
+      "group": 0,
+      "milliseconds": 0
+    },
+    {
+      "profile": 700,
+      "row": 2,
+      "key": "Q",
+      "name": "Both arms down",
+      "group": 17,
+      "milliseconds": 8000
+    },
+    {
+      "profile": 700,
+      "row": 3,
+      "key": "E",
+      "name": "Reaching slam",
+      "group": 18,
+      "milliseconds": 3000
+    },
+    {
+      "profile": 700,
+      "row": 4,
+      "key": "R",
+      "name": "Steam",
+      "group": 19,
+      "milliseconds": 12000
+    },
+    {
+      "profile": 700,
+      "row": 5,
+      "key": "F",
+      "name": "Steam 2",
+      "group": 19,
+      "milliseconds": 12000
+    },
+    {
+      "profile": 700,
+      "row": 6,
+      "key": "C",
+      "name": "Steam burst",
+      "group": 19,
+      "milliseconds": 12000
+    },
+    {
+      "profile": 700,
+      "row": 7,
+      "key": "X",
+      "name": "Roar",
+      "group": 0,
+      "milliseconds": 0
+    },
+    {
+      "profile": 720,
+      "row": 0,
+      "key": "M1",
+      "name": "Punches",
+      "group": 0,
+      "milliseconds": 0
+    },
+    {
+      "profile": 720,
+      "row": 1,
+      "key": "M2",
+      "name": "High kick",
+      "group": 0,
+      "milliseconds": 0
+    },
+    {
+      "profile": 720,
+      "row": 2,
+      "key": "Q",
+      "name": "Low sweep",
+      "group": 0,
+      "milliseconds": 0
+    },
+    {
+      "profile": 720,
+      "row": 3,
+      "key": "E",
+      "name": "Low kick",
+      "group": 0,
+      "milliseconds": 0
+    },
+    {
+      "profile": 720,
+      "row": 4,
+      "key": "R",
+      "name": "Scream",
+      "group": 20,
+      "milliseconds": 10000
+    },
+    {
+      "profile": 720,
+      "row": 5,
+      "key": "F",
+      "name": "Backhand",
+      "group": 0,
+      "milliseconds": 0
+    },
+    {
+      "profile": 720,
+      "row": 6,
+      "key": "C",
+      "name": "Spinning kick",
+      "group": 21,
+      "milliseconds": 2700
+    },
+    {
+      "profile": 720,
+      "row": 7,
+      "key": "X",
+      "name": "Three-kick combo",
+      "group": 22,
+      "milliseconds": 2700
+    },
+    {
+      "profile": 720,
+      "row": 8,
+      "key": "1",
+      "name": "Double punch",
+      "group": 23,
+      "milliseconds": 2700
+    },
+    {
+      "profile": 720,
+      "row": 9,
+      "key": "2",
+      "name": "Stomp",
+      "group": 24,
+      "milliseconds": 3000
+    },
+    {
+      "profile": 720,
+      "row": 10,
+      "key": "3",
+      "name": "Front kick",
+      "group": 25,
+      "milliseconds": 3000
+    },
+    {
+      "profile": 720,
+      "row": 11,
+      "key": "4",
+      "name": "Leaping strike",
+      "group": 26,
+      "milliseconds": 4000
+    },
+    {
+      "profile": 720,
+      "row": 12,
+      "key": "5",
+      "name": "Long leap",
+      "group": 27,
+      "milliseconds": 5000
+    },
+    {
+      "profile": 720,
+      "row": 13,
+      "key": "6",
+      "name": "Double hook",
+      "group": 28,
+      "milliseconds": 2700
+    },
+    {
+      "profile": 720,
+      "row": 14,
+      "key": "7",
+      "name": "Straight",
+      "group": 0,
+      "milliseconds": 0
+    },
+    {
+      "profile": 720,
+      "row": 15,
+      "key": "8",
+      "name": "Charge",
+      "group": 29,
+      "milliseconds": 6000
+    },
+    {
+      "profile": 720,
+      "row": 16,
+      "key": "9",
+      "name": "Run-up leap",
+      "group": 30,
+      "milliseconds": 5000
+    },
+    {
+      "profile": 730,
+      "row": 0,
+      "key": "M1",
+      "name": "Punch combo",
+      "group": 0,
+      "milliseconds": 0
+    },
+    {
+      "profile": 730,
+      "row": 1,
+      "key": "M2",
+      "name": "Long-arm swings",
+      "group": 0,
+      "milliseconds": 0
+    },
+    {
+      "profile": 730,
+      "row": 2,
+      "key": "Q",
+      "name": "Stomp",
+      "group": 31,
+      "milliseconds": 3000
+    },
+    {
+      "profile": 730,
+      "row": 3,
+      "key": "E",
+      "name": "Two-fist slam",
+      "group": 32,
+      "milliseconds": 3000
+    },
+    {
+      "profile": 730,
+      "row": 4,
+      "key": "R",
+      "name": "Roar",
+      "group": 0,
+      "milliseconds": 0
+    },
+    {
+      "profile": 730,
+      "row": 5,
+      "key": "F",
+      "name": "Boulder slam",
+      "group": 33,
+      "milliseconds": 6000
+    },
+    {
+      "profile": 730,
+      "row": 6,
+      "key": "C",
+      "name": "Rock hail",
+      "group": 34,
+      "milliseconds": 10000
+    },
+    {
+      "profile": 730,
+      "row": 7,
+      "key": "X",
+      "name": "Rock hail 2",
+      "group": 34,
+      "milliseconds": 10000
+    },
+    {
+      "profile": 730,
+      "row": 8,
+      "key": "1",
+      "name": "Double rock throw",
+      "group": 35,
+      "milliseconds": 6000
+    },
+    {
+      "profile": 730,
+      "row": 9,
+      "key": "2",
+      "name": "Quick rock throw",
+      "group": 36,
+      "milliseconds": 3000
+    },
+    {
+      "profile": 730,
+      "row": 10,
+      "key": "3",
+      "name": "Skipping rock",
+      "group": 37,
+      "milliseconds": 5000
+    },
+    {
+      "profile": 730,
+      "row": 11,
+      "key": "4",
+      "name": "Skipping rock 2",
+      "group": 37,
+      "milliseconds": 5000
+    },
+    {
+      "profile": 730,
+      "row": 12,
+      "key": "5",
+      "name": "Big boulder",
+      "group": 38,
+      "milliseconds": 12000
+    },
+    {
+      "profile": 750,
+      "row": 0,
+      "key": "M1",
+      "name": "Claws",
+      "group": 0,
+      "milliseconds": 0
+    },
+    {
+      "profile": 750,
+      "row": 1,
+      "key": "M2",
+      "name": "Heavy claws",
+      "group": 0,
+      "milliseconds": 0
+    },
+    {
+      "profile": 750,
+      "row": 2,
+      "key": "Q",
+      "name": "Long swipe",
+      "group": 0,
+      "milliseconds": 0
+    },
+    {
+      "profile": 750,
+      "row": 3,
+      "key": "E",
+      "name": "Dash attack",
+      "group": 0,
+      "milliseconds": 0
+    },
+    {
+      "profile": 750,
+      "row": 4,
+      "key": "R",
+      "name": "Special",
+      "group": 39,
+      "milliseconds": 8000
+    },
+    {
+      "profile": 750,
+      "row": 5,
+      "key": "F",
+      "name": "Pounce",
+      "group": 40,
+      "milliseconds": 4500
+    },
+    {
+      "profile": 750,
+      "row": 6,
+      "key": "C",
+      "name": "Leaping bite",
+      "group": 41,
+      "milliseconds": 5500
+    },
+    {
+      "profile": 750,
+      "row": 7,
+      "key": "X",
+      "name": "Roar",
+      "group": 0,
+      "milliseconds": 0
+    },
+    {
+      "profile": 760,
+      "row": 0,
+      "key": "M1",
+      "name": "Claws",
+      "group": 0,
+      "milliseconds": 0
+    },
+    {
+      "profile": 760,
+      "row": 1,
+      "key": "M2",
+      "name": "Heavy claws",
+      "group": 0,
+      "milliseconds": 0
+    },
+    {
+      "profile": 760,
+      "row": 2,
+      "key": "Q",
+      "name": "Back kick",
+      "group": 0,
+      "milliseconds": 0
+    },
+    {
+      "profile": 760,
+      "row": 3,
+      "key": "E",
+      "name": "Bite",
+      "group": 0,
+      "milliseconds": 0
+    },
+    {
+      "profile": 760,
+      "row": 4,
+      "key": "R",
+      "name": "Machine guns",
+      "group": 42,
+      "milliseconds": 4000
+    },
+    {
+      "profile": 760,
+      "row": 5,
+      "key": "F",
+      "name": "Two-claw strike",
+      "group": 43,
+      "milliseconds": 2500
+    },
+    {
+      "profile": 760,
+      "row": 6,
+      "key": "C",
+      "name": "Pounce",
+      "group": 44,
+      "milliseconds": 4000
+    },
+    {
+      "profile": 760,
+      "row": 7,
+      "key": "X",
+      "name": "Body slam",
+      "group": 45,
+      "milliseconds": 4000
+    },
+    {
+      "profile": 760,
+      "row": 8,
+      "key": "1",
+      "name": "Cannon shots",
+      "group": 46,
+      "milliseconds": 8000
+    },
+    {
+      "profile": 760,
+      "row": 9,
+      "key": "2",
+      "name": "Quick slam",
+      "group": 0,
+      "milliseconds": 0
+    },
+    {
+      "profile": 760,
+      "row": 10,
+      "key": "3",
+      "name": "Ground slam",
+      "group": 47,
+      "milliseconds": 2500
+    },
+    {
+      "profile": 760,
+      "row": 11,
+      "key": "4",
+      "name": "Rampage",
+      "group": 48,
+      "milliseconds": 10000
+    },
+    {
+      "profile": 780,
+      "row": 0,
+      "key": "M1",
+      "name": "Punch",
+      "group": 0,
+      "milliseconds": 0
+    },
+    {
+      "profile": 780,
+      "row": 1,
+      "key": "M2",
+      "name": "Leaping strike",
+      "group": 49,
+      "milliseconds": 4000
+    },
+    {
+      "profile": 780,
+      "row": 2,
+      "key": "R",
+      "name": "Hammer slam",
+      "group": 50,
+      "milliseconds": 8000
+    },
+    {
+      "profile": 780,
+      "row": 3,
+      "key": "E",
+      "name": "Spear throw",
+      "group": 51,
+      "milliseconds": 6000
+    },
+    {
+      "profile": 780,
+      "row": 4,
+      "key": "F",
+      "name": "Crystal field",
+      "group": 52,
+      "milliseconds": 12000
+    },
+    {
+      "profile": 780,
+      "row": 5,
+      "key": "C",
+      "name": "Crystal spikes",
+      "group": 53,
+      "milliseconds": 10000
+    },
+    {
+      "profile": 780,
+      "row": 6,
+      "key": "X",
+      "name": "Form the hammer",
+      "group": 0,
+      "milliseconds": 0
+    },
+    {
+      "profile": 780,
+      "row": 7,
+      "key": "1",
+      "name": "Roar",
+      "group": 0,
+      "milliseconds": 0
+    },
+    {
+      "profile": 7801,
+      "row": 0,
+      "key": "M1",
+      "name": "Hammer swing",
+      "group": 0,
+      "milliseconds": 0
+    },
+    {
+      "profile": 7801,
+      "row": 1,
+      "key": "M2",
+      "name": "Heavy hammer blow",
+      "group": 0,
+      "milliseconds": 0
+    },
+    {
+      "profile": 7801,
+      "row": 2,
+      "key": "Q",
+      "name": "Leaping strike",
+      "group": 49,
+      "milliseconds": 4000
+    },
+    {
+      "profile": 7801,
+      "row": 3,
+      "key": "R",
+      "name": "Hammer slam",
+      "group": 50,
+      "milliseconds": 8000
+    },
+    {
+      "profile": 7801,
+      "row": 4,
+      "key": "F",
+      "name": "Crystal field",
+      "group": 52,
+      "milliseconds": 12000
+    },
+    {
+      "profile": 7801,
+      "row": 5,
+      "key": "C",
+      "name": "Crystal spikes",
+      "group": 53,
+      "milliseconds": 10000
+    },
+    {
+      "profile": 7801,
+      "row": 6,
+      "key": "X",
+      "name": "Next: sword",
+      "group": 0,
+      "milliseconds": 0
+    },
+    {
+      "profile": 7801,
+      "row": 7,
+      "key": "1",
+      "name": "Roar",
+      "group": 0,
+      "milliseconds": 0
+    },
+    {
+      "profile": 7802,
+      "row": 0,
+      "key": "M1",
+      "name": "Slash",
+      "group": 0,
+      "milliseconds": 0
+    },
+    {
+      "profile": 7802,
+      "row": 1,
+      "key": "M2",
+      "name": "Sword strike",
+      "group": 0,
+      "milliseconds": 0
+    },
+    {
+      "profile": 7802,
+      "row": 2,
+      "key": "Q",
+      "name": "Leaping strike",
+      "group": 49,
+      "milliseconds": 4000
+    },
+    {
+      "profile": 7802,
+      "row": 3,
+      "key": "R",
+      "name": "Hammer slam",
+      "group": 50,
+      "milliseconds": 8000
+    },
+    {
+      "profile": 7802,
+      "row": 4,
+      "key": "E",
+      "name": "Spear throw",
+      "group": 51,
+      "milliseconds": 6000
+    },
+    {
+      "profile": 7802,
+      "row": 5,
+      "key": "F",
+      "name": "Crystal field",
+      "group": 52,
+      "milliseconds": 12000
+    },
+    {
+      "profile": 7802,
+      "row": 6,
+      "key": "C",
+      "name": "Crystal spikes",
+      "group": 53,
+      "milliseconds": 10000
+    },
+    {
+      "profile": 7802,
+      "row": 7,
+      "key": "X",
+      "name": "Next: crossbow",
+      "group": 0,
+      "milliseconds": 0
+    },
+    {
+      "profile": 7802,
+      "row": 8,
+      "key": "1",
+      "name": "Roar",
+      "group": 0,
+      "milliseconds": 0
+    },
+    {
+      "profile": 7803,
+      "row": 0,
+      "key": "M1",
+      "name": "Quick shot",
+      "group": 0,
+      "milliseconds": 0
+    },
+    {
+      "profile": 7803,
+      "row": 1,
+      "key": "M2",
+      "name": "Heavy shot",
+      "group": 54,
+      "milliseconds": 5000
+    },
+    {
+      "profile": 7803,
+      "row": 2,
+      "key": "Q",
+      "name": "Aimed shot",
+      "group": 55,
+      "milliseconds": 4000
+    },
+    {
+      "profile": 7803,
+      "row": 3,
+      "key": "R",
+      "name": "Hammer slam",
+      "group": 50,
+      "milliseconds": 8000
+    },
+    {
+      "profile": 7803,
+      "row": 4,
+      "key": "E",
+      "name": "Spear throw",
+      "group": 51,
+      "milliseconds": 6000
+    },
+    {
+      "profile": 7803,
+      "row": 5,
+      "key": "F",
+      "name": "Crystal field",
+      "group": 52,
+      "milliseconds": 12000
+    },
+    {
+      "profile": 7803,
+      "row": 6,
+      "key": "C",
+      "name": "Crystal spikes",
+      "group": 53,
+      "milliseconds": 10000
+    },
+    {
+      "profile": 7803,
+      "row": 7,
+      "key": "X",
+      "name": "Next: hammer",
+      "group": 0,
+      "milliseconds": 0
+    },
+    {
+      "profile": 7803,
+      "row": 8,
+      "key": "1",
+      "name": "Roar",
+      "group": 0,
+      "milliseconds": 0
+    },
+    {
+      "profile": 790,
+      "row": 0,
+      "key": "M1",
+      "name": "Claws",
+      "group": 0,
+      "milliseconds": 0
+    },
+    {
+      "profile": 790,
+      "row": 1,
+      "key": "M2",
+      "name": "Heavy claws",
+      "group": 0,
+      "milliseconds": 0
+    },
+    {
+      "profile": 790,
+      "row": 2,
+      "key": "Q",
+      "name": "Long swipe",
+      "group": 0,
+      "milliseconds": 0
+    },
+    {
+      "profile": 790,
+      "row": 3,
+      "key": "E",
+      "name": "Dash attack",
+      "group": 0,
+      "milliseconds": 0
+    },
+    {
+      "profile": 790,
+      "row": 4,
+      "key": "R",
+      "name": "Crushing bite",
+      "group": 56,
+      "milliseconds": 8000
+    },
+    {
+      "profile": 790,
+      "row": 5,
+      "key": "F",
+      "name": "Pounce",
+      "group": 57,
+      "milliseconds": 4500
+    },
+    {
+      "profile": 790,
+      "row": 6,
+      "key": "C",
+      "name": "Leaping bite",
+      "group": 58,
+      "milliseconds": 5500
+    },
+    {
+      "profile": 790,
+      "row": 7,
+      "key": "X",
+      "name": "Roar",
+      "group": 0,
+      "milliseconds": 0
+    },
+    {
+      "profile": 790,
+      "row": 8,
+      "key": "1",
+      "name": "Crushing bite 2",
+      "group": 56,
+      "milliseconds": 8000
+    },
+    {
+      "profile": 790,
+      "row": 9,
+      "key": "2",
+      "name": "Grapple",
+      "group": 59,
+      "milliseconds": 8000
+    },
+    {
+      "profile": 790,
+      "row": 10,
+      "key": "3",
+      "name": "Second grapple",
+      "group": 59,
+      "milliseconds": 8000
+    }
+  ]
+}

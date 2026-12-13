@@ -1,0 +1,102 @@
+--- phase3/src/dllmain.cpp
++++ phase4/src/dllmain.cpp
+@@ -25,6 +25,7 @@
+ #include "project_tuning.h"
+ #include "project_roster.h"
+ #include "project_actor_identity.h"
++#include "project_combat.h"
+ static const ts_roster::Candidate* PureExperiment(int type) {
+ #ifdef TS_PURE_EXPERIMENT
+     const auto* c = ts_roster::find(type);
+@@ -2761,11 +2762,13 @@
+ }
+ 
+ // What was thrown needs its time to get there: the Titan it is meant for goes down when it arrives.
+-struct Fly { uint8_t* c; DWORD at; uint16_t type; float d; }; static Fly g_fly[32] = {}; static int g_flyN = 0;
+-static bool FlyAdd(uint8_t* c, float d) { for (int i = 0; i < g_flyN; i++) if (g_fly[i].c == c) return false; if (g_flyN >= 32) return false; g_fly[g_flyN++] = { c, GetTickCount() + (DWORD)(std::min)(2000.f, d / 14.f), *(uint16_t*)(c + 0x44), d }; return true; }      // 140 m/s
++static volatile LONG g_combatEpoch = 0; // bumped before drive publication; game update alone edits records
++struct Fly { uint8_t* c; DWORD at; uint16_t type; float d; uint32_t epoch; }; static Fly g_fly[32] = {}; static int g_flyN = 0;
++static bool FlyAdd(uint8_t* c, float d) { for (int i = 0; i < g_flyN; ) { if (g_fly[i].epoch != (uint32_t)g_combatEpoch) g_fly[i] = g_fly[--g_flyN]; else ++i; } for (int i = 0; i < g_flyN; i++) if (g_fly[i].c == c && g_fly[i].epoch == (uint32_t)g_combatEpoch) return false; if (g_flyN >= 32) return false; g_fly[g_flyN++] = { c, GetTickCount() + (DWORD)(std::min)(2000.f, d / 14.f), *(uint16_t*)(c + 0x44), d, (uint32_t)g_combatEpoch }; return true; }      // 140 m/s
+ static void FlyTick(uint8_t* me) {
+-    if (!g_flyN) return; const DWORD now = GetTickCount();
++    if (!g_flyN || !g_drive || me != g_driveChar || !OwnsActor(me)) return; const DWORD now = GetTickCount();
+     for (int k = 0; k < g_flyN; ) {
++        if (g_fly[k].epoch != (uint32_t)g_combatEpoch) { g_fly[k] = g_fly[--g_flyN]; continue; }
+         if ((int)(now - g_fly[k].at) < 0) { k++; continue; }
+         const Fly f = g_fly[k]; g_fly[k] = g_fly[--g_flyN];
+         __try {                                                 // only if he still stands in one of the game's lists
+@@ -2775,15 +2778,27 @@
+         } __except (EXCEPTION_EXECUTE_HANDLER) {}
+     }
+ }
+-// With BlowsToKill above 1 a Titan takes one count per blow (a blow strikes on every frame of its window, so the counts are kept per blow, g_blowId); the count of a Titan not hit for 20 s starts again.
+-static ts_project::HitRecord g_bh[64];
+-static bool BlowTakes(uint8_t* c, bool* fresh, int* n) {
+-    const auto result=ts_project::countHit(g_bh,c,static_cast<uint32_t>(g_blowId),GetTickCount());
+-    *fresh=result.fresh; *n=result.count; return result.count>=g_blowsToKill;
++// Port of v0.16's weighted synthetic-hit counter. Native-only experimental forms do not enter this path.
++static ts_combat::Record g_bh[64];
++static ts_combat::Result BlowTakes(uint8_t* me, uint8_t* c, uint32_t state) {
++    if (!g_drive || me != g_driveChar || !OwnsActor(me) || PureExperiment(CharType(me)) || !c || c == me) return {};
++    const auto pool = *(uintptr_t*)(me + 0xae0);
++    if (!pool || *(uintptr_t*)(c + 0xae0) != pool || (*(uint64_t*)(c + 0x90) >> 63) || c[0x20b] != 1) return {};
++    const int type = *(uint16_t*)(c + 0x44); const auto hp = *(uint32_t*)(c + 0xc8);
++    if (!hp) return {};
++    // Retain the native protection check before recording damage. Slay also rechecks it.
++    uint8_t* ctl = *(uint8_t**)(c + 0xb00);
++    if (!ctl || *(uintptr_t*)ctl != g_base + kRvaControllerVt || Dying(ctl)) return {};
++    uint8_t* rec = *(uint8_t**)(ctl + 0x2f0);
++    if (!rec || (*(uint32_t*)(rec + 0xb8) & 0x100)) return {};
++    const int units = ts_combat::attackUnits(state, CharType(me), type, hp, g_atkActive == 1,
++        *(float*)(me+0x60)-*(float*)(c+0x60), *(float*)(me+0x68)-*(float*)(c+0x68), *(float*)(c+0x70), *(float*)(c+0x78));
++    return ts_combat::count(g_bh,(uintptr_t)c,pool,type,(uint32_t)g_combatEpoch,(uint32_t)g_blowId,GetTickCount(),units,ts_combat::threshold(type,hp,(int)g_blowsToKill));
+ }
+ // Strikes what a blow reaches at this moment; called on every frame of its hit window, so a Titan he runs or swings past is hit too. Returns how many went down.
+ // mode 0: in front of him within reach, or touched by a hand or a foot; 1: the first Titan along the heading; 2: everything around him; 3: a hail of stones, everything in a wedge along the heading; 4: as 1, but thrown (it flies there).
+-static int StrikeAround(uint8_t* me, float reach, int mode, const float* head) {
++static int StrikeAround(uint8_t* me, float reach, int mode, const float* head, uint32_t state) {
++    if (!g_drive || me != g_driveChar || !OwnsActor(me) || PureExperiment(CharType(me))) return 0;
+     int n = 0; const float big = FormH() / 1500.f; float bone[4][3]; int bn = 0;
+     __try {
+         const float* mp = (const float*)(me + 0x60); const float* mf = (const float*)(me + 0x70);
+@@ -2811,17 +2826,17 @@
+                 const uint32_t hp = *(uint32_t*)(c + 0xc8);
+                 if (hit && mode == 3) { if (FlyAdd(c, d)) { n++; Log("attack: thrown at Titan %p (type %u) %.0f m away", c, (unsigned)*(uint16_t*)(c + 0x44), d / 100.f); } }
+                 else if (hit) {
+-                    bool fresh = true, dead = true; int nb = 1; if (g_blowsToKill > 1) dead = BlowTakes(c, &fresh, &nb);
+-                    if (dead && SlayByForm(c)) { n++; HitShow(c, bn ? bone : nullptr, bn, big); Log("attack: hit - Titan %p (type %u, hp %u) %.0f m away goes down", c, (unsigned)*(uint16_t*)(c + 0x44), hp, d / 100.f); }
+-                    else if (!dead && fresh) { n++; HitShow(c, bn ? bone : nullptr, bn, big, 1.f / (float)g_blowsToKill); Log("attack: hit - Titan %p (type %u) %.0f m away, blow %d of %ld", c, (unsigned)*(uint16_t*)(c + 0x44), d / 100.f, nb, (long)g_blowsToKill); }
++                    const auto hitResult = BlowTakes(me, c, state);
++                    if (hitResult.dead && SlayByForm(c)) { n++; HitShow(c, bn ? bone : nullptr, bn, big); Log("attack: hit - Titan %p (type %u, hp %u) %.0f m away goes down", c, (unsigned)*(uint16_t*)(c + 0x44), hp, d / 100.f); }
++                    else if (!hitResult.dead && hitResult.fresh) { n++; HitShow(c, bn ? bone : nullptr, bn, big, hitResult.share); Log("attack: hit - Titan %p (type %u) %.0f m away, units %d/%d (+%d)", c, (unsigned)*(uint16_t*)(c + 0x44), d / 100.f, hitResult.total, hitResult.limit, hitResult.units); }
+                 }
+             }
+         }
+         if (first && mode == 4) { if (FlyAdd(first, firstD)) { n++; Log("attack: thrown at Titan %p (type %u) %.0f m away", first, (unsigned)*(uint16_t*)(first + 0x44), firstD / 100.f); } }
+         else if (first) {
+-            bool fresh = true, dead = true; int nb = 1; if (g_blowsToKill > 1) dead = BlowTakes(first, &fresh, &nb);
+-            if (dead && SlayByForm(first)) { n++; HitShow(first, nullptr, 0, big); Log("attack: shot - Titan %p (type %u) %.0f m away goes down", first, (unsigned)*(uint16_t*)(first + 0x44), firstD / 100.f); }
+-            else if (!dead && fresh) { n++; HitShow(first, nullptr, 0, big, 1.f / (float)g_blowsToKill); Log("attack: shot - Titan %p (type %u) %.0f m away, blow %d of %ld", first, (unsigned)*(uint16_t*)(first + 0x44), firstD / 100.f, nb, (long)g_blowsToKill); }
++            const auto hitResult = BlowTakes(me, first, state);
++            if (hitResult.dead && SlayByForm(first)) { n++; HitShow(first, nullptr, 0, big); Log("attack: shot - Titan %p (type %u) %.0f m away goes down", first, (unsigned)*(uint16_t*)(first + 0x44), firstD / 100.f); }
++            else if (!hitResult.dead && hitResult.fresh) { n++; HitShow(first, nullptr, 0, big, hitResult.share); Log("attack: shot - Titan %p (type %u) %.0f m away, units %d/%d (+%d)", first, (unsigned)*(uint16_t*)(first + 0x44), firstD / 100.f, hitResult.total, hitResult.limit, hitResult.units); }
+         }
+     } __except (EXCEPTION_EXECUTE_HANDLER) {}
+     return n;
+@@ -3133,7 +3148,7 @@
+     if (g_run.seen && !g_run.hid && type == 780) if (const HitInfo* hd = HitOf(type, clip, cur)) if (hd->drop) { g_run.hid = true; WpnHide(*(uint8_t**)(me + 0xb00), hd->drop & ~(hd->wpn ? 1 << (hd->wpn - 1) : 0)); }
+     if (g_run.seen && !g_run.dropped && type == 780) if (const HitInfo* hd = HitOf(type, clip, cur)) if (hd->drop && t >= (hd->make > 0.f ? hd->make + 1.30f : hd->w1 + 0.05f)) { g_run.dropped = true; WpnDrop(me, hd->drop, hd->wpn); }
+     {   const HitInfo* hi = HitOf(type, clip, cur); const int mode = hi ? hi->mode : 0; const float reach = (hi ? hi->reach : ff ? ff->reach : 1500.f) * BerserkReach() * g_atkReach; const bool blow = g_strikeOn && g_run.kind < 4 && !g_run.none, sweep = blow && (mode == 0 || mode == 2) && !out && g_run.seen && t >= g_run.w0 - 0.10f && (g_run.open || t <= g_run.w1 + 0.15f);
+-        const int n = (sweep || (blow && land)) ? StrikeAround(me, reach, mode, g_head) : 0; g_run.total += n;
++        const int n = (sweep || (blow && land)) ? StrikeAround(me, reach, mode, g_head, g_run.seen) : 0; g_run.total += n;
+         if (n && !g_run.froze && mode != 3 && mode != 4) { g_run.froze = true; g_run.stop = g_run.kind == 1 ? 0.06f : 0.10f; g_pace = 0.06f; Shake(FormH() * (g_run.kind == 1 ? 0.010f : 0.018f)); }
+         if (land) {
+             if (!g_run.total && blow && g_run.near_ < 6000.f) Log("attack: blow lands %.2f s after the button (0 hit; the nearest Titan is %.1f m away, %.0f degrees off)", all, g_run.near_ / 100.f, acosf((std::max)(-1.f, (std::min)(1.f, g_run.side))) * 57.3f); else Log("attack: blow lands %.2f s after the button (%d hit)", all, g_run.total);
+@@ -3848,6 +3863,7 @@
+     if (g_driveTeam >= 0) g_savedTeam = SetTeam(eren->b, g_driveTeam);
+     g_follow = eren->b;
+     LocoStart((int)CharType(eren->b));
++    InterlockedIncrement(&g_combatEpoch);
+     InterlockedExchange(&g_drive, 1);
+     Log("drive: ON. Eren %p (ctl %p type %u, team %d -> %d), Scout %p (ctl %p type %u) frozen%s, camera on Eren. WASD move, Shift run, F9 off",
+         eren->b, ectl, (unsigned)g_driveType, g_savedTeam, g_driveTeam, p->b, pctl, (unsigned)g_playerType, g_drivePin ? ", pinned to the Eren" : "");

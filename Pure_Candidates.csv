@@ -1,0 +1,17 @@
+character_type,motion_group,action_group,profile_id,model_row,object_hash,mod_form,states_in_catalog,lab_enabled,note,movement_lab_enabled,attack_lab_enabled
+500,100,20,443,66,0xa54c0b90,,116,False,Exact native type/group/profile/model link; visual family and runtime behavior unverified.,True,False
+501,101,21,441,1,0xe52e5c6d,,137,False,Exact native type/group/profile/model link; visual family and runtime behavior unverified.,True,False
+502,102,22,433,1,0xe52e5c6d,,223,False,Exact native type/group/profile/model link; visual family and runtime behavior unverified.,True,False
+510,110,21,438,1,0xe52e5c6d,,137,False,Exact native type/group/profile/model link; visual family and runtime behavior unverified.,True,False
+520,120,21,439,71,0x1a00406f,,137,False,Exact native type/group/profile/model link; visual family and runtime behavior unverified.,True,False
+531,103,23,435,70,0xb4088e64,,151,False,Exact native type/group/profile/model link; visual family and runtime behavior unverified.,True,False
+532,104,24,436,71,0x1a00406f,,145,False,Exact native type/group/profile/model link; visual family and runtime behavior unverified.,True,False
+533,105,25,437,72,0x0785663e,,154,False,Exact native type/group/profile/model link; visual family and runtime behavior unverified.,True,False
+580,115,30,442,70,0xb4088e64,,111,False,Exact native type/group/profile/model link; visual family and runtime behavior unverified.,True,False
+600,111,23,444,70,0xb4088e64,,151,False,Exact native type/group/profile/model link; visual family and runtime behavior unverified.,True,False
+620,112,24,445,71,0x1a00406f,,145,False,Exact native type/group/profile/model link; visual family and runtime behavior unverified.,True,False
+640,113,25,446,72,0x0785663e,,154,False,Exact native type/group/profile/model link; visual family and runtime behavior unverified.,True,False
+650,106,26,448,382,0x5a06c640,,123,False,Exact native type/group/profile/model link; visual family and runtime behavior unverified.,True,False
+660,107,201,440,1,0xe52e5c6d,,459,True,Exact native type/group/profile/model link; visual family and runtime behavior unverified.,True,True
+670,108,28,449,412,0x1b32c934,,131,True,Exact native type/group/profile/model link; visual family and runtime behavior unverified.,True,True
+680,109,29,447,72,0x0785663e,,92,False,Exact native type/group/profile/model link; visual family and runtime behavior unverified.,True,False

@@ -1,0 +1,1 @@
+PASS: 180123 portable C++ assertions. Native DLL not compiled or run.

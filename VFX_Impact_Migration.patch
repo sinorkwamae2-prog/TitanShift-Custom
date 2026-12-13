@@ -1,0 +1,213 @@
+--- a/src/dllmain.cpp
++++ b/src/dllmain.cpp
+@@ -1255,6 +1255,7 @@
+     { static int play = -2; if (mode != 14 && mode != play) {            // 14 is the pause menu: the mission goes on behind it
+         const bool scene = mode >= 0 && (mode <= 3 || mode == 5 || mode == 27 || mode == 28 || (mode == 12 && play >= 0 && BattleMode(play)));      // loading, the screen before a mission, back at headquarters
+         if (scene && g_transformed) InterlockedExchange(&g_sceneCut, 2); play = mode; } }
++    if(mode!=14)EffBattle(battle);
+     if (!battle) { g_poolTickOrig(pool); return; }          // headquarters and menus: nothing is loaded or created there
+     InterlockedIncrement(&g_poolTicks); g_gameTid = GetCurrentThreadId(); if (kDevTools && g_hangTest) { const LONG ms = InterlockedExchange(&g_hangTest, 0); Log("test: holding the game's step for %ld ms", ms); Sleep((DWORD)ms); } g_beatAt = GetTickCount(); g_noteStep = 1; EffTick(); g_noteStep = 2; SndTick(); g_noteStep = 3; BlurTick(); g_noteStep = 4; ScTick(); g_noteStep = 5; SceneTick(); g_noteStep = 0;
+     if (g_natState == 1 && InterlockedCompareExchange(&g_natState, 3, 1) == 1) { g_noteStep = 6; DoNativeLoad(); g_noteStep = 0; InterlockedExchange(&g_natState, 2); }
+@@ -3173,7 +3174,7 @@
+     if (g_run.seen && !g_run.dropped && type == 780) if (const HitInfo* hd = HitOf(type, clip, cur)) if (hd->drop && t >= (hd->make > 0.f ? hd->make + 1.30f : hd->w1 + 0.05f)) { g_run.dropped = true; WpnDrop(me, hd->drop, hd->wpn); }
+     {   const HitInfo* hi = HitOf(type, clip, cur); const int mode = hi ? hi->mode : 0; const float reach = (hi ? hi->reach : ff ? ff->reach : 1500.f) * BerserkReach() * g_atkReach; const bool blow = g_strikeOn && g_run.kind < 4 && !g_run.none, sweep = blow && (mode == 0 || mode == 2) && !out && g_run.seen && t >= g_run.w0 - 0.10f && (g_run.open || t <= g_run.w1 + 0.15f);
+         const int n = (sweep || (blow && land)) ? StrikeAround(me, reach, mode, g_head, g_run.seen) : 0; g_run.total += n;
+-        if (n && !g_run.froze && mode != 3 && mode != 4) { g_run.froze = true; g_run.stop = g_run.kind == 1 ? 0.06f : 0.10f; g_pace = 0.06f; Shake(FormH() * (g_run.kind == 1 ? 0.010f : 0.018f)); }
++        if (n && !g_run.froze && mode != 3 && mode != 4) { g_run.froze = true; g_run.stop = ts_combat::impactPause(g_run.seen,g_run.kind); g_pace = 0.06f; Shake((FormH() * (g_run.kind == 1 ? 0.010f : 0.018f)) * ts_combat::impactShake(g_run.seen)); }
+         if (land) {
+             if (!g_run.total && blow && g_run.near_ < 6000.f) Log("attack: blow lands %.2f s after the button (0 hit; the nearest Titan is %.1f m away, %.0f degrees off)", all, g_run.near_ / 100.f, acosf((std::max)(-1.f, (std::min)(1.f, g_run.side))) * 57.3f); else Log("attack: blow lands %.2f s after the button (%d hit)", all, g_run.total);
+             if (!g_run.froze) { g_pace = g_run.kind == 4 ? 1.15f : BaseOf(type) == 700 ? 2.2f : 1.3f; Shake(FormH() * (g_run.kind == 1 || g_run.kind == 5 ? 0.002f : g_run.kind == 4 ? 0.012f : 0.005f)); }
+--- a/src/eff.inc
++++ b/src/eff.inc
+@@ -14,10 +14,25 @@
+ static volatile DWORD g_gameTid = 0; static volatile LONG g_hangTest = 0; static volatile LONG g_noteStep = 0, g_noteArg = 0; static volatile DWORD g_beatAt = 0;   // what the mod is doing on the game's thread, and when that thread last ran it (for freeze reports)
+ static EffH EffPlay(int id) { EffH h = { 0, 0xffffffffu }; uint64_t own = 0xffffffff00000000ull; __try { ((EffPlayFn)(g_base + kRvaEffPlay))(&h, (uint64_t)id, &own, nullptr, 1); } __except (EXCEPTION_EXECUTE_HANDLER) { h.serial = 0; } return h; }
+ static void EffStop(EffH h) { __try { uint8_t* m = EffMgr(); if (m && EffObj(h)) ((EffStopFn)(g_base + kRvaEffStop))(m, &h); } __except (EXCEPTION_EXECUTE_HANDLER) {} }
+-struct EffReq { int id; float p[3], yaw, mul; DWORD at, life; };
++#include "project_effect_queue.h"
++using EffReq = ts_eff::Request;
+ struct EffRun { EffH h; DWORD end; int id; };
+-static EffReq g_effQ[64]; static volatile LONG g_effIn = 0; static LONG g_effOut = 0; static EffRun g_effRun[96]; static volatile LONG g_effScanA = -1, g_effScanB = 0, g_effStopAll = 0;
+-static void EffAsk(int id, float x, float y, float z, float yaw, float mul, DWORD delay, DWORD life) { const LONG i = g_effIn; if (i - g_effOut >= 64) return; g_effQ[i & 63] = { id, { x, y, z }, yaw, mul, GetTickCount() + delay, life }; InterlockedIncrement(&g_effIn); }
++static SRWLOCK g_effLock = SRWLOCK_INIT;
++static ts_eff::Queue g_effQ;
++static bool g_effAccept=false;
++static EffRun g_effRun[ts_eff::runCapacity];
++static volatile LONG g_effScanA = -1, g_effScanB = 0, g_effStopAll = 0;
++// No native engine calls while holding the producer lock. A single bounded queue includes delayed requests.
++static void EffAsk(int id, float x, float y, float z, float yaw, float mul, DWORD delay, DWORD life, ts_eff::Priority priority=ts_eff::Ambient) {
++    if(delay>15000) return; const ts_eff::Tick now=GetTickCount();
++    AcquireSRWLockExclusive(&g_effLock);
++    if(g_effAccept)g_effQ.push({id,{x,y,z},yaw,mul,ts_eff::Tick(now+delay),ts_eff::Tick(life),ts_eff::Tick(now+delay),priority,g_effQ.epoch},now);
++    ReleaseSRWLockExclusive(&g_effLock);
++}
++static bool EffTake(DWORD now,EffReq& r,bool coreOnly){AcquireSRWLockExclusive(&g_effLock);const bool ok=g_effQ.take(now,r,coreOnly);ReleaseSRWLockExclusive(&g_effLock);return ok;}
++static void EffRetry(EffReq r,DWORD now){r.retry=now+60;AcquireSRWLockExclusive(&g_effLock);g_effQ.push(r,now);ReleaseSRWLockExclusive(&g_effLock);}
++static void EffCancelPending(){AcquireSRWLockExclusive(&g_effLock);g_effQ.clear();ReleaseSRWLockExclusive(&g_effLock);}
++static bool EffPending(){AcquireSRWLockShared(&g_effLock);const bool any=g_effQ.n!=0;ReleaseSRWLockShared(&g_effLock);return any;}
+ // Effects that do not belong to this map are brought in the way the game's characters do it (NOTES 59): every effect needs one of 2000 packs (row +0x20); FUN_1434dbc80(*(gm+998h), pack) asks for it, the game's loader fetches it
+ // in the background, FUN_1434dbd40 says when it is there, FUN_1405e6f00 gives it back.
+ static const uintptr_t kRvaEffTab = 0x3f23660, kRvaPackAsk = 0x34dbc80, kRvaPackReady = 0x34dbd40, kRvaPackDrop = 0x5e6f00; typedef char (*PackFn)(void* mgr, uint16_t pack);
+@@ -30,24 +45,39 @@
+ static bool PackReady(int p) { __try { void* m = PackMgr(); return m && p >= 0 && ((PackFn)(g_base + kRvaPackReady))(m, (uint16_t)p); } __except (EXCEPTION_EXECUTE_HANDLER) { return false; } }
+ static bool EffNeed(int id) {                               // game thread; true: the effect can be started now. Otherwise it is on its way (or there is none)
+     const int p = EffPack(id); if (p < 0) return false; if (PackReady(p)) return true; for (int i = 0; i < g_packN; i++) if (g_packs[i] == p) return false; if (g_packN >= 64) return false;
+-    __try { ((PackFn)(g_base + kRvaPackAsk))(PackMgr(), (uint16_t)p); g_packs[g_packN++] = (uint16_t)p; } __except (EXCEPTION_EXECUTE_HANDLER) { Log("effect %d: asking for pack %d faulted", id, p); } return false;
++    void* mgr=PackMgr(); if(!mgr) return false;
++    __try { ((PackFn)(g_base + kRvaPackAsk))(mgr, (uint16_t)p); g_packs[g_packN++] = (uint16_t)p; } __except (EXCEPTION_EXECUTE_HANDLER) { Log("effect %d: asking for pack %d faulted", id, p); } return false;
+ }
+ static void PacksDrop() { void* m = PackMgr(); for (int i = 0; m && i < g_packN; i++) __try { ((PackFn)(g_base + kRvaPackDrop))(m, g_packs[i]); } __except (EXCEPTION_EXECUTE_HANDLER) {} g_packN = 0; }
+-static void EffTick() {                                     // game thread, every spawner tick
+-    const DWORD now = GetTickCount(); static std::vector<EffReq> wait;
+-    while (g_effOut < g_effIn) { wait.push_back(g_effQ[g_effOut & 63]); g_effOut++; }
+-    if (InterlockedExchange(&g_effStopAll, 0)) { wait.clear(); for (EffRun& r : g_effRun) if (r.h.serial) { EffStop(r.h); r.h.serial = 0; } }
+-    for (size_t i = 0; i < wait.size();) {
+-        const EffReq q = wait[i]; if ((LONG)(now - q.at) < 0) { i++; continue; } if (!EffNeed(q.id) && EffPack(q.id) >= 0 && now - q.at < 6000) { i++; continue; } wait.erase(wait.begin() + i);
+-        g_noteArg = q.id; const EffH h = EffPlay(q.id); g_noteArg = 0; uint8_t* o = EffObj(h); if (!o) { Log("effect %d: not available here (pack %d)", q.id, EffPack(q.id)); continue; } if (kDevTools && now - q.at > 50) Log("effect %d: its pack came after %lu ms", q.id, now - q.at);
+-        __try { float* m = (float*)(o + 0x70); const float c = cosf(q.yaw), s = sinf(q.yaw); for (int r = 0; r < 3; r++) { const float x = m[r * 4] * q.mul, y = m[r * 4 + 1] * q.mul, z = m[r * 4 + 2] * q.mul; m[r * 4] = x * c + z * s; m[r * 4 + 1] = y; m[r * 4 + 2] = z * c - x * s; } m[12] = q.p[0]; m[13] = q.p[1]; m[14] = q.p[2]; } __except (EXCEPTION_EXECUTE_HANDLER) {}
+-        for (EffRun& r : g_effRun) if (!r.h.serial || !EffObj(r.h)) { r = { h, now + q.life, q.id }; break; }
++// Pool hook only. On leaving a battle, do not call into an effect manager being torn down.
++static void* g_effPackOwner=nullptr; static uint8_t* g_effOwner=nullptr;
++static void EffBattle(bool active){AcquireSRWLockExclusive(&g_effLock);if(!active && g_effAccept)g_effQ.clear();g_effAccept=active;ReleaseSRWLockExclusive(&g_effLock);}
++static void EffTick() {
++    const DWORD now=GetTickCount();
++    void* pack=PackMgr();uint8_t* owner=EffMgr();
++    if(pack && g_effPackOwner && pack!=g_effPackOwner){g_packN=0;EffCancelPending();}
++    if(owner && g_effOwner && owner!=g_effOwner){for(auto& r:g_effRun)r={};EffCancelPending();}
++    if(pack)g_effPackOwner=pack;
++    if(owner)g_effOwner=owner;
++    if(owner && InterlockedExchange(&g_effStopAll,0)){EffCancelPending();for(auto& r:g_effRun)if(r.h.serial){EffStop(r.h);r={};}}
++    // Reap before allocating. Retain plausible handles until their deadline, even if not yet visible.
++    for(auto& r:g_effRun)if(owner && r.h.serial && ts_eff::reached(now,r.end)){EffStop(r.h);r={};}
++    if(pack && owner)for(unsigned attempt=0;attempt<ts_eff::maxAttempts;++attempt){
++        EffRun* slot=nullptr;unsigned free=0;for(auto& r:g_effRun)if(!r.h.serial){if(!slot)slot=&r;++free;}if(!slot)break;
++        EffReq q{};if(!EffTake(now,q,free<=ts_eff::reserve))break;
++        if(EffPack(q.id)<0)continue;
++        if(!EffNeed(q.id)){EffRetry(q,now);continue;}
++        g_noteArg=q.id;const EffH h=EffPlay(q.id);g_noteArg=0;
++        if(!h.serial || h.ix>=0x400)continue;
++        *slot={h,now+q.life,q.id}; // Reserve tracking even if the object is not immediately accessible.
++        uint8_t* o=EffObj(h);if(!o)continue;
++        __try { float* m=(float*)(o+0x70);const float c=cosf(q.yaw),s=sinf(q.yaw);for(int r=0;r<3;r++){const float x=m[r*4]*q.mul,y=m[r*4+1]*q.mul,z=m[r*4+2]*q.mul;m[r*4]=x*c+z*s;m[r*4+1]=y;m[r*4+2]=z*c-x*s;}m[12]=q.p[0];m[13]=q.p[1];m[14]=q.p[2]; } __except(EXCEPTION_EXECUTE_HANDLER) { EffStop(h); }
+     }
+-    for (EffRun& r : g_effRun) if (r.h.serial && (LONG)(now - r.end) >= 0) { EffStop(r.h); r.h.serial = 0; }
+-    if (g_effNeedA == -2) { PacksDrop(); g_effNeedA = -1; } if (g_effNeedA >= 0) { for (int k = 0; k < 4 && g_effNeedA < g_effNeedB; k++) EffNeed((int)g_effNeedA++); if (g_effNeedA >= g_effNeedB) { g_effNeedA = -1; Log("effneed: %d packs of my own asked for", g_packN); } }
+-    if (g_effScanA >= 0) {                                    // script "effscan <from> <to>": which numbers can be started right now
++    if(kDevTools && pack && g_effNeedA==-2){bool busy=EffPending();for(const auto& r:g_effRun)busy|=r.h.serial!=0;if(!busy){PacksDrop();g_effNeedA=-1;}}
++    if(kDevTools && pack && g_effNeedA>=0){for(int k=0;k<4 && g_effNeedA<g_effNeedB;k++)EffNeed((int)g_effNeedA++);if(g_effNeedA>=g_effNeedB){g_effNeedA=-1;Log("effneed: %d packs of my own asked for",g_packN);}}
++    if (kDevTools && g_effScanA >= 0 && pack && owner) {                                    // script "effscan <from> <to>": which numbers can be started right now
+         static char line[900]; static int n = 0; if (!n) line[0] = 0;
+-        for (int k = 0; k < 8 && g_effScanA < g_effScanB; k++) { const int id = (int)g_effScanA; g_effScanA++; const EffH h = EffPlay(id); if (!EffObj(h)) continue; EffStop(h); char t[12]; _snprintf_s(t, sizeof(t), _TRUNCATE, " %d", id); strcat_s(line, t); if (++n == 100) { Log("effscan:%s", line); n = 0; line[0] = 0; } }
++        for (int k = 0; k < 8 && g_effScanA < g_effScanB; k++) { const int id = (int)g_effScanA; g_effScanA++; if(id<0 || id>=1500 || id==312 || !EffNeed(id)) continue; const EffH h = EffPlay(id); if (!EffObj(h)) continue; EffStop(h); char t[12]; _snprintf_s(t, sizeof(t), _TRUNCATE, " %d", id); strcat_s(line, t); if (++n == 100) { Log("effscan:%s", line); n = 0; line[0] = 0; } }
+         if (g_effScanA >= g_effScanB) { if (n) Log("effscan:%s", line); n = 0; line[0] = 0; g_effScanA = -1; Log("effscan: done"); }
+     }
+ }
+--- a/src/strike.inc
++++ b/src/strike.inc
+@@ -7,7 +7,7 @@
+ static void TfMarkDone() { g_markDue = (GetTickCount() + 8000) | 1; }      // the watcher takes the marker away 8 s later, when the lightning is over too
+ static float g_stP[3] = {}, g_stF[2] = { 0.f, 1.f }, g_stH = 2200.f;
+ static bool StrikeAt(uint8_t* c, float H) { __try { if (!c || *(uintptr_t*)(c + 0x8d0) != g_base + kRvaComponentVt) return false; memcpy(g_stP, c + 0x60, 12); g_stF[0] = *(float*)(c + 0x70); g_stF[1] = *(float*)(c + 0x78); g_stH = H; return true; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; } }
+-static void StBolt(float h, float side, float size, DWORD at) { const float a = StR(0.f, 6.283f); EffAsk(1172, g_stP[0] + cosf(a) * side, g_stP[1] + h, g_stP[2] + sinf(a) * side, StR(0.f, 6.283f), size, at, 700); }
++static void StBolt(float h, float side, float size, DWORD at) { const float a = StR(0.f, 6.283f); EffAsk(1172, g_stP[0] + cosf(a) * side, g_stP[1] + h, g_stP[2] + sinf(a) * side, StR(0.f, 6.283f), size, at, 700, ts_eff::Detail); }
+ static void StrikeHand(uint8_t* sc) {                          // sparks on the bitten hand
+     if (g_plain || !StrikeAt(sc, 170.f)) return; const float l = sqrtf(g_stF[0] * g_stF[0] + g_stF[1] * g_stF[1]) + 1e-3f; g_stP[0] += g_stF[0] / l * 22.f; g_stP[2] += g_stF[1] / l * 22.f; float up = 146.f;
+     if (g_armMode && g_armFrames && fabsf(g_armAt[0] - g_stP[0]) < 120.f && fabsf(g_armAt[2] - g_stP[2]) < 120.f) { g_stP[0] = g_armAt[0]; g_stP[2] = g_armAt[2]; up = g_armAt[1] - g_stP[1]; }      // exactly where the teeth are
+@@ -15,19 +15,19 @@
+ }
+ static void StrikeLead(uint8_t* sc, float H, int type) {                 // from the first flash until the Titan stands there (the game needs one to two seconds to make him)
+     if (g_plain || !StrikeAt(sc, H)) return; const float S = H / 2200.f, x = g_stP[0], y = g_stP[1], z = g_stP[2];
+-    EffAsk(1172, x, y + 150.f, z, 0.f, 10.f * S, 0, 700); for (int i = 0; i < 6; i++) StBolt(H * (0.12f + 0.52f * i), 0.04f * H, StR(9.f, 12.f) * S, (DWORD)(i * 12));       // the bolt from the sky, all at once
+-    for (int i = 0; i < 5; i++) StBolt(H * (0.25f + 0.55f * i), 0.06f * H, StR(8.f, 11.f) * S, (DWORD)(170 + i * 14));
+-    EffAsk(1131, x, y, z, 0.f, 2.2f * S, 60, 5000); EffAsk(1084, x, y, z, 0.f, 0.7f * S, 90, 6000); if (H > 5000.f) EffAsk(488, x, y + 0.2f * H, z, 0.f, 0.8f * S, 260, 7000);
++    EffAsk(1172, x, y + 150.f, z, 0.f, 10.f * S, 0, 700, ts_eff::Core); for (int i = 0; i < 6; i++) StBolt(H * (0.12f + 0.52f * i), ts_eff::radialSpread(0.04f * H,0), ts_eff::radialSize(StR(9.f, 12.f) * S,0), (DWORD)(i * 20));       // the bolt from the sky, all at once
++    for (int i = 0; i < 5; i++) StBolt(H * (0.25f + 0.55f * i), ts_eff::radialSpread(0.06f * H,1), ts_eff::radialSize(StR(8.f, 11.f) * S,1), (DWORD)(170 + i * 20));
++    EffAsk(1131, x, y, z, 0.f, 2.2f * S, 60, 5000, ts_eff::Core); EffAsk(1084, x, y, z, 0.f, 0.7f * S, 90, 6000, ts_eff::Core); if (H > 5000.f) EffAsk(488, x, y + 0.2f * H, z, 0.f, 0.8f * S, 260, 7000, ts_eff::Core);
+     for (int i = 0; i < 26; i++) StBolt(H * StR(0.05f, i % 3 ? 0.9f : 2.2f), 0.16f * H, StR(4.f, 9.f) * S, (DWORD)(330 + i * 72));
+ }
+ static void StrikeBody(uint8_t* e, float H, int type) {                  // he stands there: the last great flash, smoke, steam, and lightning that still runs over him
+     if (g_plain || !StrikeAt(e, H)) return; const float S = H / 2200.f, x = g_stP[0], y = g_stP[1], z = g_stP[2], T = 0.68f * H;      // T: his real height
+-    for (int i = 0; i < 6; i++) StBolt(H * (0.15f + 0.4f * i), 0.08f * H, StR(8.f, 12.f) * S, (DWORD)(i * 15)); EffAsk(1083, x, y, z, 0.f, 1.0f * S, 0, 6000); EffAsk(1085, x, y, z, 2.f, 0.8f * S, 120, 6000);
++    for (int i = 0; i < 6; i++) StBolt(H * (0.15f + 0.4f * i), ts_eff::radialSpread(0.08f * H,2), ts_eff::radialSize(StR(8.f, 12.f) * S,2), (DWORD)(i * 20)); EffAsk(1083, x, y, z, 0.f, ts_eff::emergencePrimary * S, 0, 6000, ts_eff::Core); EffAsk(1088, x, y, z, 2.f, ts_eff::emergenceSecondary * S, 120, 6000, ts_eff::Core);
+     const int steam[3] = { 1031, 1033, 1034 }; for (int i = 0; i < 3; i++) EffAsk(steam[i], x + StR(-0.12f, 0.12f) * H, y + T * (0.35f + 0.25f * i), z + StR(-0.12f, 0.12f) * H, StR(0.f, 6.f), 0.8f * S, (DWORD)(200 + 350 * i), 4500);
+-    for (int i = 0; i < 14; i++) StBolt(T * StR(0.1f, 1.f), 0.14f * H, StR(1.6f, 3.6f) * S, (DWORD)(260 + i * 130));
++    for (int i = 0; i < 14; i++) StBolt(T * StR(0.1f, 1.f), ts_eff::radialSpread(0.14f * H,3), ts_eff::radialSize(StR(1.6f, 3.6f) * S,3), (DWORD)(260 + i * 130));
+ }
+ static void StrikeOff(uint8_t* e, float H, bool flash) {       // changing back: the body goes up in steam; the white flash only if it vanishes at once
+-    if (g_plain || !StrikeAt(e, H)) return; const float S = H / 2200.f, x = g_stP[0], y = g_stP[1], z = g_stP[2], T = 0.68f * H; EffAsk(1083, x, y, z, 0.f, 1.0f * S, 0, 6000); EffAsk(1084, x, y + 0.3f * T, z, 1.f, 0.9f * S, 60, 6000);
++    if (g_plain || !StrikeAt(e, H)) return; const float S = H / 2200.f, x = g_stP[0], y = g_stP[1], z = g_stP[2], T = 0.68f * H; EffAsk(1083, x, y, z, 0.f, 1.0f * S, 0, 6000, ts_eff::Core); EffAsk(1084, x, y + 0.3f * T, z, 1.f, 0.9f * S, 60, 6000, ts_eff::Core);
+     const int steam[3] = { 1031, 1033, 1034 }; for (int i = 0; i < 3; i++) EffAsk(steam[i], x + StR(-0.15f, 0.15f) * H, y + T * (0.2f + 0.3f * i), z + StR(-0.15f, 0.15f) * H, StR(0.f, 6.f), 0.9f * S, (DWORD)(80 * i), 5000); if (flash) for (int i = 0; i < 5; i++) StBolt(T * StR(0.1f, 0.9f), 0.1f * H, StR(2.f, 4.f) * S, (DWORD)(i * 60));
+ }
+ // The Colossal Titan's transformation is an explosion (NOTES 55): white flash with shock wave, fire core, a ring of dust running outwards, a stem of smoke that rises and spreads into a cap. Its pressure wave runs 150 m/s up to g_nukeM
+@@ -36,7 +36,7 @@
+ static void StrikeNuke(uint8_t* e, float H) {
+     if (!StrikeAt(e, H)) return; const float S = H / 2200.f, x = g_stP[0], y = g_stP[1], z = g_stP[2], T = 0.68f * H;
+     if (!g_plain) {      // the Titans still die in plain mode, only the sight of it is left out
+-    EffAsk(488, x, y + 0.15f * T, z, 0.f, 1.5f * S, 0, 8000); EffAsk(488, x, y + 0.5f * T, z, 1.6f, 1.0f * S, 350, 8000);
++    EffAsk(488, x, y + 0.15f * T, z, 0.f, 1.5f * S, 0, 8000, ts_eff::Core); EffAsk(488, x, y + 0.5f * T, z, 1.6f, 1.0f * S, 350, 8000, ts_eff::Core);
+     for (int i = 0; i < 4; i++) { const float a = i * 1.571f + 0.4f; EffAsk(1090, x + cosf(a) * 0.18f * H, y + T * (0.1f + 0.12f * i), z + sinf(a) * 0.18f * H, a, 1.6f * S, (DWORD)(60 + i * 110), 5000); }
+     for (int r = 0; r < 3; r++) for (int i = 0; i < 6; i++) { const float a = i * 1.0472f + r * 0.52f, d = 3500.f + 4500.f * r; EffAsk(i & 1 ? 1083 : 1085, x + cosf(a) * d, y, z + sinf(a) * d, a, (0.55f + 0.15f * r) * S, (DWORD)(120 + 300 * r), 6500); }
+     for (int i = 0; i < 6; i++) EffAsk(i & 1 ? 1084 : 1083, x + StR(-0.04f, 0.04f) * H, y + T * (0.35f + 0.33f * i), z + StR(-0.04f, 0.04f) * H, StR(0.f, 6.f), 0.9f * S, (DWORD)(350 + i * 330), 9000);      // the stem
+--- a/src/project_combat.h
++++ b/src/project_combat.h
+@@ -20,6 +20,17 @@
+     if(hp>10000) hp=10000;
+     return 2*static_cast<int>((hp*blows+124)/125);
+ }
++// Raw move weight before target-specific armor adjustments, as in the previous DLL.
++inline int rawWeight(std::uint32_t state){
++    unsigned lo=0,hi=sizeof(weights)/sizeof(*weights);
++    while(lo<hi){unsigned m=lo+(hi-lo)/2;if(weights[m].state<state)lo=m+1;else hi=m;}
++    return lo<sizeof(weights)/sizeof(*weights)&&weights[lo].state==state?weights[lo].units:2;
++}
++inline float impactPause(std::uint32_t state,int kind){
++    const bool light=kind==1;
++    switch(rawWeight(state)){case 1:return light?.05f:.08f;case 3:return light?.07f:.11f;case 4:return light?.075f:.12f;default:return light?.06f:.10f;}
++}
++inline float impactShake(std::uint32_t state){switch(rawWeight(state)){case 1:return .85f;case 3:return 1.15f;case 4:return 1.25f;default:return 1.f;}}
+ inline int attackUnits(std::uint32_t state,int playerType,int targetType,unsigned hp,bool active,float dx,float dz,float fx,float fz) {
+     int units=2; bool known=false;
+     // Sorted immutable table; do not assume unknown states are heavy attacks.
+--- /dev/null
++++ b/src/project_effect_queue.h
+@@ -0,0 +1,40 @@
++#pragma once
++#include <cstdint>
++#include <cmath>
++namespace ts_eff {
++using Tick=std::uint32_t;
++constexpr unsigned capacity=64, reserve=8, runCapacity=96, maxAttempts=8;
++enum Priority : unsigned { Ambient=0, Detail=1, Core=2 };
++struct Request { int id; float p[3],yaw,mul; Tick due,life,retry; Priority priority; std::uint32_t epoch; };
++inline bool reached(Tick now,Tick t) { return (now-t)<0x80000000u; }
++inline Tick grace(const Request& r) { return r.id==1172?350u:r.priority==Core?2500u:1500u; }
++inline bool expired(const Request& r,Tick now) { return reached(now,r.due) && now-r.due>=grace(r); }
++inline bool valid(const Request& r) {
++    if(r.id<0 || r.id>=1500 || r.id==312 || r.life==0 || r.life>30000 || r.priority>Core || !std::isfinite(r.yaw) || !std::isfinite(r.mul) || r.mul<=0.f || r.mul>256.f)return false;
++    for(float v:r.p)if(!std::isfinite(v)||std::fabs(v)>1.e8f)return false;
++    return true;
++}
++struct Queue {
++    Request q[capacity]={}; unsigned n=0; std::uint32_t epoch=1;
++    void clear(){n=0;++epoch;}
++    void erase(unsigned i){for(unsigned j=i+1;j<n;++j)q[j-1]=q[j];--n;}
++    void prune(Tick now){for(unsigned i=0;i<n;)if(expired(q[i],now))erase(i);else ++i;}
++    bool push(Request r,Tick now) {
++        if(!valid(r)||r.epoch!=epoch||expired(r,now))return false;
++        prune(now);
++        if(r.priority!=Core && n>=capacity-reserve)return false;
++        if(n==capacity){unsigned victim=n;for(unsigned i=0;i<n;++i)if(q[i].priority<r.priority && (victim==n||q[i].priority<=q[victim].priority))victim=i;if(victim==n)return false;erase(victim);}
++        q[n++]=r;return true;
++    }
++    bool take(Tick now,Request& r,bool coreOnly=false){
++        prune(now);unsigned best=n;
++        for(unsigned i=0;i<n;++i){const auto& a=q[i];if((coreOnly&&a.priority!=Core)||!reached(now,a.due)||!reached(now,a.retry))continue;
++            if(best==n||a.priority>q[best].priority||(a.priority==q[best].priority&&now-a.due>now-q[best].due))best=i;}
++        if(best==n)return false;
++        r=q[best];erase(best);return true;
++    }
++};
++inline float radialSize(float size,int stage){return size*(stage==0?1.11f/1.17f:stage==1?1.07f/1.10f:stage==2?1.12f/1.17f:1.10f/1.13f);}
++inline float radialSpread(float spread,int stage){return spread*(stage==0?1.12f/1.06f:stage==1?1.12f/1.08f:stage==2?1.19f/1.12f:1.22f/1.18f);}
++constexpr float emergencePrimary=1.30f,emergenceSecondary=.50f;
++}

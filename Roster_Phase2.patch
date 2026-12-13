@@ -1,0 +1,444 @@
+--- a/src/dllmain.cpp
++++ b/src/dllmain.cpp
+@@ -26,7 +26,12 @@
+ #include "project_roster.h"
+ static const ts_roster::Candidate* PureExperiment(int type) {
+ #ifdef TS_PURE_EXPERIMENT
+-    return ts_roster::find(type);
++    const auto* c = ts_roster::find(type);
++#ifdef TS_PURE_MOVEMENT_EXPERIMENT
++    return c;
++#else
++    return c && ts_roster::hasAttacks(*c) ? c : nullptr;
++#endif
+ #else
+     (void)type; return nullptr;
+ #endif
+@@ -2562,15 +2567,20 @@
+     } __except (EXCEPTION_EXECUTE_HANDLER) {}
+     return 0;
+ }
++static uint8_t* BankNodes(int group, size_t* n);
++static bool PureNodeInBank(const ts_roster::Candidate& c, const uint8_t* node) {
++    size_t count = 0; const uint8_t* base = BankNodes(c.group, &count);
++    return ts_roster::inBank((uintptr_t)base, count, (uintptr_t)node);
++}
+ static uint64_t PureDirectTransition(uint8_t* slot0, const ts_roster::Candidate& candidate, uint32_t want) {
+     __try {
+-        uint8_t* node = *(uint8_t**)slot0; if (!node || *(uint64_t*)(slot0 + 0x98)) return 0;
++        uint8_t* node = *(uint8_t**)slot0; if (!PureNodeInBank(candidate, node) || *(uint64_t*)(slot0 + 0x98)) return 0;
+         uint8_t* list = *(uint8_t**)(node + 0xd0); if (!list) return 0;
+         uint8_t** b = *(uint8_t***)(list + 8), **e = *(uint8_t***)(list + 0x10);
+         if (!b || e <= b || e - b > 3000) return 0;
+         for (; b != e; ++b) {
+             uint8_t* t = *b, *target = t ? *(uint8_t**)(t + 0xd8) : nullptr;
+-            if (!target || *(uint32_t*)target != want || !ts_roster::approvedState(candidate, want, *(int*)(target + 4))) continue;
++            if (!PureNodeInBank(candidate, target) || *(uint32_t*)target != want || !ts_roster::approvedState(candidate, want, *(int*)(target + 4))) continue;
+             if ((*(uint64_t*)(t + 0x20) & 0x100000402ull) || *(uint16_t*)(t + 0xb8) != 0xffff || *(float*)(t + 0x14) > 0.f) continue;
+             // Reject known paired, boss-camera or QTE actions rather than editing a shared bank.
+             bool allowed = true;
+@@ -2683,6 +2693,20 @@
+         *w0 = (std::max)(lo, 0.02f); *w1 = hi > lo ? hi : lo + 0.3f; return true;
+     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+ }
++
++// Pure candidates may only use real, finite, closed hit windows. Never substitute a default.
++static bool PureWindow(uint8_t* node, float* w0, float* w1) {
++    __try {
++        uint8_t* l = *(uint8_t**)(node + 0xf8); if (!l) return false;
++        uint8_t** b = *(uint8_t***)(l + 8), **e = *(uint8_t***)(l + 0x10);
++        if (!b || !e || (uintptr_t)e <= (uintptr_t)b || ((uintptr_t)e-(uintptr_t)b)%sizeof(void*) || ((uintptr_t)e-(uintptr_t)b)/sizeof(void*)>64) return false;
++        float lo = 10.f, hi = 0.f;
++        for (; b != e; ++b) { if (!*b) return false; const float a=*(float*)(*b+0x24), z=*(float*)(*b+0x28); if (!ts_roster::hitWindow(a,z,false)) return false; if(a<lo)lo=a; if(z>hi)hi=z; }
++        if(!ts_roster::hitWindow(lo,hi,false)) return false; *w0=lo; *w1=hi; return true;
++    } __except(EXCEPTION_EXECUTE_HANDLER) { return false; }
++}
++
++#include "project_roster_probe.inc"
+ 
+ // A real roar: action 0Fh of a state (the din that makes everybody cover his ears) says from when to when he roars. Every form has two: clip 115070 (its ordinary roar) and clip 116547 (the great one, with a shock wave).
+ static volatile LONG g_roarAsk = 0, g_roarOn = 1;            // state he roars in as soon as he is free to; script "roar 0|1": whether he roars by himself when he has come
+@@ -2950,7 +2974,9 @@
+ static void BarsOn(bool on) { for (const WinPatch& p : g_barPatch) __try { p.w[0] = on ? p.a : 1e9f; p.w[1] = on ? p.b : 1e9f; } __except (EXCEPTION_EXECUTE_HANDLER) {} } static volatile LONG g_barsOn = 0;
+ static bool AttackStart(uint8_t* slot0, uint8_t* me, int kind) {                  // kind: 1.. = row of the move table
+     const int type = BaseOf((int)*(uint16_t*)(me + 0x44));
+-    const FormAtk* f = NativeGroup(type) != 101 ? AtkOf(type) : nullptr;
++    const auto* pure = PureExperiment(type);
++    if (pure && (!ts_roster::hasAttacks(*pure) || g_atkForce || kind < 1 || kind > 4)) return false;
++    const FormAtk* f = (pure || NativeGroup(type) != 101) ? AtkOf(type) : nullptr;
+     uint32_t id = (uint32_t)g_atkForce; const int row = kind - 1; kind = 1; const bool first = row < 0 && g_roarAsk; if (first) { id = (uint32_t)InterlockedExchange(&g_roarAsk, 0); kind = 4; }
+     if (f && row >= 0 && row < kMoves && f->m[row].ids[0]) {
+         const AtkMove& m = f->m[row]; kind = m.kind; int n = 0; while (n < 6 && m.ids[n]) n++;
+@@ -2958,7 +2984,6 @@
+         if (!id) id = m.ids[g_comboIx[row]++ % n];
+     }
+     if (!id) { if (f || first) return false; id = 2010125; }                                // ordinary Titan set: reach and grab
+-    const auto* pure = PureExperiment(type);
+     const uint64_t t = pure ? PureDirectTransition(slot0, *pure, id) : FindTransitionTo(slot0, id);
+     if (!t) { Log("attack: no way into state %u from here", id); return false; }
+     if (f && row >= 0 && row < kMoves && !strcmp(f->m[row].name, "Berserk")) BerserkStart();
+@@ -2966,11 +2991,11 @@
+     if (const auto* c = PureExperiment(type)) {
+         uint8_t* target = *(uint8_t**)(t + 0xd8);
+         if (g_atkForce || first || !target || !ts_roster::approvedState(*c, id, *(int*)(target + 4)) ||
+-            !NodeWindow(target, &w0, &w1) || !ts_roster::hitWindow(w0, w1, g_winOpen)) {
++            !PureWindow(target, &w0, &w1)) {
+             Log("pure candidate: rejected state %u or unbounded/missing hit window", id); return false;
+         }
+     }
+-    bool none = false; if (hi) { w0 = hi->w0; w1 = hi->w1; none = w0 < 0.f; } else if (!NodeWindow(*(uint8_t**)(t + 0xd8), &w0, &w1)) none = f && kind < 4; if (none) { w0 = 1.5f; w1 = 1.6f; }
++    bool none = false; if (pure) { hi = nullptr; g_winOpen = false; } else if (hi) { w0 = hi->w0; w1 = hi->w1; none = w0 < 0.f; } else if (!NodeWindow(*(uint8_t**)(t + 0xd8), &w0, &w1)) none = f && kind < 4; if (none) { w0 = 1.5f; w1 = 1.6f; }
+     float r0 = 0.f, r1 = 0.f; const bool roar = kind == 4 && NodeRoar(*(uint8_t**)(t + 0xd8), &r0, &r1); if (roar) { w0 = r0; w1 = r1; none = false; if (type != 780 && r0 > 1.45f) g_askStart = r0 - 1.35f; }      // he breathes in for a good second, no longer (the War Hammer Titan makes her weapon first)
+     if (w0 > (BaseOf(type) == 700 ? 40.f : 12.f)) { w0 = 0.6f; w1 = 1.2f; }
+     if (kind == 5) g_askStart = w0 - 2.35f;                                         // a weapon forms: from the first spark on
+@@ -2984,8 +3009,8 @@
+     g_run = { true, id, GetTickCount(), w0, w1, false, kind, 0, GetTickCount(), 0.f, -1.f, 0.f, 0.f }; g_run.none = none; g_run.open = !hi && !none && !roar && g_winOpen; g_run.roar = roar; g_runOn = 1; InterlockedIncrement(&g_blowId); g_pace = none ? 1.6f : roar && type == 780 ? 1.7f : WindPace(type, kind, w0, w1); g_moveHot = row;
+     g_glide[0] = g_vel[0]; g_glide[1] = g_vel[1]; g_glideT = 0.f;
+     g_atkActive = 1; g_atkSavedTeam = -1;                                              // he is the Titans' enemy all the time (DriveOn)
+-    const bool shot = hi && (hi->mode == 1 || hi->mode >= 3), aim = ChooseHeading(me, kind >= 4 || (hi && hi->mode == 2) ? 0.f : shot ? 25000.f : (hi ? hi->reach : f ? f->reach : 1500.f) * 1.5f, shot); g_lunge = kind >= 4 || none || hi && hi->mode ? 0.f : (f ? f->reach : 1500.f) * (g_camRun || g_speedNow > 1500.f ? 0.85f : 0.50f);
+-    if (PureExperiment(type)) { g_lunge = 0.f; g_pace = 1.f; }
++    const bool shot = hi && (hi->mode == 1 || hi->mode >= 3), aim = !pure && ChooseHeading(me, kind >= 4 || (hi && hi->mode == 2) ? 0.f : shot ? 25000.f : (hi ? hi->reach : f ? f->reach : 1500.f) * 1.5f, shot); g_lunge = kind >= 4 || none || hi && hi->mode ? 0.f : (f ? f->reach : 1500.f) * (g_camRun || g_speedNow > 1500.f ? 0.85f : 0.50f);
++    if (pure) { g_lunge = 0.f; g_pace = 1.f; Facing(me, g_head); g_aimTgt = nullptr; g_headDone = true; }
+     Log(none ? "attack: %s, state %u, the blow follows later (%.1f, %.1f), speed %.2f%s" : "attack: %s, state %u, hit window %.2f - %.2f s, speed %.2f%s", row >= 0 && row < kMoves && f && f->m[row].ids[0] && !g_atkForce ? f->m[row].name : roar ? "Roar" : "test", id, w0, w1, g_pace, aim ? ", aimed at a Titan" : "");
+     return true;
+ }
+@@ -3003,7 +3028,9 @@
+ }
+ // Once per frame for the driven Titan. Returns true while a blow is being played (the stick is ignored then).
+ static bool AttackFrame(uint8_t* slot0, uint8_t* me, float dt, bool moveHeld) {
+-    FlyTick(me);
++    const auto* pureForm = PureExperiment(CharType(me));
++    if (pureForm && !ts_roster::hasAttacks(*pureForm)) { g_want=0; InterlockedExchange(&g_scrKey,0); return false; }
++    if (!pureForm) FlyTick(me);
+     static uint32_t was = 0; uint32_t down = 0; const bool focus = GameHasFocus(), kl = g_scrAttack != 0; uint32_t pad = PadDown(); if (pad & PB_L3) pad = 0;
+     if (const FormAtk* f = AtkOf((int)*(uint16_t*)(me + 0x44))) for (int i = 0; i < kMoves && f->m[i].vk; i++) { const bool kb = focus && (GetAsyncKeyState(LayoutVk(f->m[i].vk)) & 0x8000); if (kb || PadHit(pad, f->m[i].vk) || (i == 0 && kl)) { if (kb) g_padUi = 0; down |= 1u << i; if (!(was & (1u << i))) g_want = i + 1; } }
+     was = down;
+@@ -3026,7 +3053,7 @@
+     bool land = false;
+     if (const auto* c = PureExperiment(type)) {
+         // Do not transfer hit credit across an unknown follow-up, rest or paired state.
+-        if (!nd || pending || cur != g_run.id || !ts_roster::approvedState(*c, cur, clip)) {
++        if (!PureNodeInBank(*c, nd) || pending || cur != g_run.id || !ts_roster::approvedState(*c, cur, clip)) {
+             if (g_run.seen || all > 0.7f) {
+                 if (g_purePending && *(uint64_t*)(slot0 + 0x98) == g_purePending) *(uint64_t*)(slot0 + 0x98) = 0;
+                 g_purePending = 0; AttackEnd(me); return false;
+@@ -3537,6 +3564,7 @@
+ static volatile LONG g_govOn = 1;                             // script "govern 0|1"
+ static volatile LONG g_stepN = 0; static float g_stepOwn = 0.f, g_stepMade = 0.f;      // metres since the form was taken over, for the log
+ static void Govern(uint8_t* me) {
++    if (PureExperiment(CharType(me))) return; // retain the native root motion
+     static float last[3]; static LONGLONG lq = 0; static uint8_t* of = nullptr; static DWORD since = 0, toldAt = 0; static int held = 0;
+     __try {
+         uint8_t* ctl = *(uint8_t**)(me + 0xb00); uint8_t* rec = ctl ? *(uint8_t**)(ctl + 0x2f8) : nullptr; uint8_t* comp = ctl ? *(uint8_t**)(ctl + 0x2d0) : nullptr; if (!rec || !comp || *(uintptr_t*)rec != g_base + kRvaMotionVt) { of = nullptr; return; }
+@@ -3600,6 +3628,8 @@
+         uint8_t* dctl = dch ? *(uint8_t**)(dch + 0xb00) : nullptr;      // the game may replace a character's controller; follow the character, not a cached pointer
+         uint8_t* pctlNow = pch ? *(uint8_t**)(pch + 0xb00) : nullptr;
+         if (ctl == dctl && CtlType(ctl) == g_driveType) {
++            const auto* pureForm = PureExperiment(CharType(dch));
++            if (pureForm) { g_forceT = 0; g_atkForce = 0; PureProbeTick(*pureForm, cmd - 0x1520 + 0x20, dch); }
+             if (g_forceT) {                                               // test hook: ask the motion machine to start this transition (conditions are skipped)
+                 uint8_t* slot0 = cmd - 0x1520 + 0x20;
+                 const uint64_t t = g_forceT; g_forceT = 0;
+@@ -3610,7 +3640,7 @@
+             HomeFollow(g_driveChar);
+             g_drivenAt = GetTickCount(); if (g_traceCap) TraceAt('I', g_driveChar);
+             AskDone(cmd - 0x1520 + 0x20, false);
+-            if (g_holdOff) *(float*)(cmd - 0x1520 + g_holdOff) = g_holdVal;
++            if (g_holdOff && !pureForm) *(float*)(cmd - 0x1520 + g_holdOff) = g_holdVal;
+             static LONGLONG frameQ = 0; LARGE_INTEGER fqN, fqF; QueryPerformanceCounter(&fqN); QueryPerformanceFrequency(&fqF);
+             float fdt = frameQ ? (float)((double)(fqN.QuadPart - frameQ) / (double)fqF.QuadPart) : 0.f; frameQ = fqN.QuadPart; if (!(fdt >= 0.f && fdt < 0.1f)) fdt = fdt > 0.f && fdt < 1.f ? 0.1f : 0.f;
+             float mF = 0.f, mR = 0.f; bool mRun = false; const bool mKeys = MoveIn(&mF, &mR, &mRun), moveHeld = g_scrOn ? g_scrMove != 0 : mKeys;
+@@ -3655,17 +3685,17 @@
+                 }
+             }
+             const int wantMove = moving ? (run ? 2 : 1) : 0; 
+-            const bool inAir = JumpFrame(cmd - 0x1520 + 0x20, g_driveChar, ctl, dir, wantMove, fdt, !fighting);
++            const bool inAir = !pureForm && JumpFrame(cmd - 0x1520 + 0x20, g_driveChar, ctl, dir, wantMove, fdt, !fighting);
+             if (!fighting && !inAir) LocoFrame(cmd - 0x1520 + 0x20, wantMove, g_driveChar, dir, fdt); else g_camRun = 0;
+             if (inAir) moving = false;
+-            PaceWrite(cmd - 0x1520 + 0x20, fdt, !fighting && !inAir && !wantMove && g_loco && g_stick[0] == 0.f && g_stick[1] == 0.f && g_scene == 0, g_loco ? g_loco->type : 0); HullTick((const float*)(*(uint8_t**)(ctl + 0x2f8) + 0x20), 1200.f);
++            if (!pureForm) PaceWrite(cmd - 0x1520 + 0x20, fdt, !fighting && !inAir && !wantMove && g_loco && g_stick[0] == 0.f && g_stick[1] == 0.f && g_scene == 0, g_loco ? g_loco->type : 0); HullTick((const float*)(*(uint8_t**)(ctl + 0x2f8) + 0x20), 1200.f);
+             if (fighting) { dir[0] = g_head[0]; dir[1] = g_head[1]; }
+             else if (!moving) Facing(g_driveChar, dir);     // never an empty direction: the game reads (0, 0) as "turn to world north", and every blow and stop snapped him round
+             WriteMove(inp, dir, !moving ? 0.f : run ? 1.0f : 0.5f, moving);      // no stick at all while idle: the forms' own banks start a step on any deflection
+             {                                                                           // running: the walk animation's own speed is boosted by shifting the records a little further each frame
+                 static LONGLONG lastQ = 0; LARGE_INTEGER q, fq; QueryPerformanceCounter(&q); QueryPerformanceFrequency(&fq);
+                 const double dt = lastQ ? (double)(q.QuadPart - lastQ) / (double)fq.QuadPart : 0.0; lastQ = q.QuadPart;
+-                if (moving && run && !g_loco && !PureExperiment(g_driveType) && g_boostCmS > 0 && dt > 0.0 && dt < 0.1 && !g_atkActive) {
++                if (moving && run && !g_loco && !pureForm && g_boostCmS > 0 && dt > 0.0 && dt < 0.1 && !g_atkActive) {
+                     uint8_t* rec = *(uint8_t**)(ctl + 0x2f8);
+                     if (rec && *(uintptr_t*)rec == g_base + kRvaMotionVt) {
+                         const float e = (float)(g_boostCmS * dt), dd[3] = { dir[0] * e, 0.f, dir[1] * e };
+@@ -4933,6 +4963,7 @@
+     DWORD lastStatus = 0, lastAuto = 0;
+     LONG lastFrames = -1, ringPrinted = 0;
+     for (;;) {
++        PureProbeDrain();
+         bool focus = GameHasFocus();
+         bool f6 = kDevTools && focus && (GetAsyncKeyState(VK_F6) & 0x8000);
+         bool f7 = kDevTools && focus && (GetAsyncKeyState(VK_F7) & 0x8000);
+--- a/src/project_roster.h
++++ b/src/project_roster.h
+@@ -1,19 +1,45 @@
+ #pragma once
+ #include <cstdint>
++#include <cstddef>
++#include <cmath>
+ namespace ts_roster {
+ struct Candidate { int type, group, profile, model, action; std::uint32_t states[4]; };
+ static constexpr Candidate candidates[] = {
++    {500, 100, 443, 66, 20, {0u, 0u, 0u, 0u}},
++    {501, 101, 441, 1, 21, {0u, 0u, 0u, 0u}},
++    {502, 102, 433, 1, 22, {0u, 0u, 0u, 0u}},
++    {510, 110, 438, 1, 21, {0u, 0u, 0u, 0u}},
++    {520, 120, 439, 71, 21, {0u, 0u, 0u, 0u}},
++    {531, 103, 435, 70, 23, {0u, 0u, 0u, 0u}},
++    {532, 104, 436, 71, 24, {0u, 0u, 0u, 0u}},
++    {533, 105, 437, 72, 25, {0u, 0u, 0u, 0u}},
++    {580, 115, 442, 70, 30, {0u, 0u, 0u, 0u}},
++    {600, 111, 444, 70, 23, {0u, 0u, 0u, 0u}},
++    {620, 112, 445, 71, 24, {0u, 0u, 0u, 0u}},
++    {640, 113, 446, 72, 25, {0u, 0u, 0u, 0u}},
++    {650, 106, 448, 382, 26, {0u, 0u, 0u, 0u}},
+     {660, 107, 440, 1, 201, {2010125u, 2010131u, 2010128u, 2010134u}},
+     {670, 108, 449, 412, 28, {3557491405u, 3351371980u, 393620565u, 2890328207u}},
++    {680, 109, 447, 72, 29, {0u, 0u, 0u, 0u}},
+ };
+ inline const Candidate* find(int type) { for (const auto& c : candidates) if(c.type==type) return &c; return nullptr; }
++inline bool hasAttacks(const Candidate& c) { return c.states[0]!=0; }
++inline bool enabled(const Candidate& c, bool attacks, bool movement) { return hasAttacks(c) ? attacks : movement; }
+ inline bool matches(const Candidate& c, int type, int group, int profile, int model) { return c.type==type && c.group==group && c.profile==profile && c.model==model; }
+ inline bool approvedState(const Candidate& c, std::uint32_t state, int clip) {
+     static constexpr int clips[]={5510,5525,5515,5530};
++    if (!state) return false;
+     for(int i=0;i<4;i++) if(c.states[i]==state && clips[i]==clip) return true;
+     return false;
+ }
+-inline bool hitWindow(float a,float b,bool open) { return !open && a>=0.02f && a<=8.f && b>=a && b<=10.f && b-a<=5.f; }
++inline bool hitWindow(float a,float b,bool open) { return !open && std::isfinite(a) && std::isfinite(b) && a>=0.02f && a<=8.f && b>=a && b<=10.f && b-a<=5.f; }
++// Addresses represented as integers; no pointer arithmetic on unrelated native arrays.
++inline bool inBank(std::uintptr_t base, std::size_t count, std::uintptr_t node) {
++    constexpr std::size_t stride=0x140;
++    if (!base || !node || !count || count>2000 || node<base) return false;
++    const auto delta=node-base;
++    return delta%stride==0 && delta/stride<count;
++}
+ inline bool owned(const void* actor, int type, const void* spawned, const void* transformed, int selected) {
+     return actor && type==selected && (actor==spawned || actor==transformed);
+ }
+--- a/src/project_roster_forms.inc
++++ b/src/project_roster_forms.inc
+@@ -3,3 +3,19 @@
+     { "pure660", 660, 2200.f, 107, 0, "PURE TITAN 660 (TEST)" },
+     { "pure670", 670, 2200.f, 108, 0, "PURE TITAN 670 (TEST)" },
+ #endif
++#if defined(TS_PURE_EXPERIMENT) && defined(TS_PURE_MOVEMENT_EXPERIMENT)
++    { "pure500", 500, 2200.f, 100, 0, "PURE TITAN 500 (MOVEMENT LAB)" },
++    { "pure501", 501, 2200.f, 101, 0, "PURE TITAN 501 (MOVEMENT LAB)" },
++    { "pure502", 502, 2200.f, 102, 0, "PURE TITAN 502 (MOVEMENT LAB)" },
++    { "pure510", 510, 2200.f, 110, 0, "PURE TITAN 510 (MOVEMENT LAB)" },
++    { "pure520", 520, 2200.f, 120, 0, "PURE TITAN 520 (MOVEMENT LAB)" },
++    { "pure531", 531, 2200.f, 103, 0, "PURE TITAN 531 (MOVEMENT LAB)" },
++    { "pure532", 532, 2200.f, 104, 0, "PURE TITAN 532 (MOVEMENT LAB)" },
++    { "pure533", 533, 2200.f, 105, 0, "PURE TITAN 533 (MOVEMENT LAB)" },
++    { "pure580", 580, 2200.f, 115, 0, "PURE TITAN 580 (MOVEMENT LAB)" },
++    { "pure600", 600, 2200.f, 111, 0, "PURE TITAN 600 (MOVEMENT LAB)" },
++    { "pure620", 620, 2200.f, 112, 0, "PURE TITAN 620 (MOVEMENT LAB)" },
++    { "pure640", 640, 2200.f, 113, 0, "PURE TITAN 640 (MOVEMENT LAB)" },
++    { "pure650", 650, 2200.f, 106, 0, "PURE TITAN 650 (MOVEMENT LAB)" },
++    { "pure680", 680, 2200.f, 109, 0, "PURE TITAN 680 (MOVEMENT LAB)" },
++#endif
+--- a/src/project_roster_attacks.inc
++++ b/src/project_roster_attacks.inc
+@@ -2,3 +2,19 @@
+ { 660, 1200.f, { { VK_LBUTTON, "M1", "Reach A", 1, { 2010125u } }, { VK_RBUTTON, "M2", "Reach B", 2, { 2010131u } }, { 'Q', "Q", "Reach C", 1, { 2010128u } }, { 'E', "E", "Reach D", 2, { 2010134u } } } },
+ { 670, 1200.f, { { VK_LBUTTON, "M1", "Reach A", 1, { 3557491405u } }, { VK_RBUTTON, "M2", "Reach B", 2, { 3351371980u } }, { 'Q', "Q", "Reach C", 1, { 393620565u } }, { 'E', "E", "Reach D", 2, { 2890328207u } } } },
+ #endif
++#if defined(TS_PURE_EXPERIMENT) && defined(TS_PURE_MOVEMENT_EXPERIMENT)
++{ 500, 1200.f, {} }, // no unverified attack keys
++{ 501, 1200.f, {} }, // no unverified attack keys
++{ 502, 1200.f, {} }, // no unverified attack keys
++{ 510, 1200.f, {} }, // no unverified attack keys
++{ 520, 1200.f, {} }, // no unverified attack keys
++{ 531, 1200.f, {} }, // no unverified attack keys
++{ 532, 1200.f, {} }, // no unverified attack keys
++{ 533, 1200.f, {} }, // no unverified attack keys
++{ 580, 1200.f, {} }, // no unverified attack keys
++{ 600, 1200.f, {} }, // no unverified attack keys
++{ 620, 1200.f, {} }, // no unverified attack keys
++{ 640, 1200.f, {} }, // no unverified attack keys
++{ 650, 1200.f, {} }, // no unverified attack keys
++{ 680, 1200.f, {} }, // no unverified attack keys
++#endif
+--- a/src/project_roster_probe.inc
++++ b/src/project_roster_probe.inc
+@@ -0,0 +1,54 @@
++// Lab only: sample direct outgoing edges of the driven actor, without changing a node,
++// replaying a transition, or calling native functions. Worker owns disk writes.
++#ifdef TS_PURE_EXPERIMENT
++struct PureProbeRow { uint32_t state, clip; float start, end; };
++struct PureProbeSample { int type, group; uint32_t source, clip; unsigned n, scanned; PureProbeRow rows[32]; };
++static PureProbeSample g_pureProbe = {};
++static volatile LONG g_pureProbeState = 0; // 0 free, 1 producer, 2 ready, 3 consumer
++static void PureProbeTick(const ts_roster::Candidate& c, uint8_t* slot, uint8_t* actor) {
++    static DWORD lastAt = 0; static uint8_t* lastActor = nullptr; static uint32_t lastState = 0; static unsigned samples = 0;
++    const DWORD now = GetTickCount();
++    if (now-lastAt < 1500 || !g_transformed || !g_drive || actor != g_tfEren) return;
++    lastAt = now;
++    if (lastActor != actor) { lastActor=actor; lastState=0; samples=0; }
++    if (samples>=64 || InterlockedCompareExchange(&g_pureProbeState,1,0)!=0) return;
++    bool ready=false;
++    __try {
++        uint8_t* node=*(uint8_t**)slot; size_t count=0; const uint8_t* base=BankNodes(c.group,&count);
++        if (ts_roster::inBank((uintptr_t)base,count,(uintptr_t)node)) {
++            const uint32_t id=*(uint32_t*)node;
++            if (id && id!=lastState) {
++                g_pureProbe={}; g_pureProbe.type=c.type; g_pureProbe.group=c.group; g_pureProbe.source=id; g_pureProbe.clip=*(uint32_t*)(node+4);
++                uint8_t* list=*(uint8_t**)(node+0xd0);
++                if (list) {
++                    uint8_t** b=*(uint8_t***)(list+8), **e=*(uint8_t***)(list+0x10);
++                    const uintptr_t lo=(uintptr_t)b, hi=(uintptr_t)e;
++                    if (lo && hi>=lo && (hi-lo)%sizeof(void*)==0 && (hi-lo)/sizeof(void*)<=3000) {
++                        for (; b!=e && g_pureProbe.scanned<256 && g_pureProbe.n<32; ++b) {
++                            ++g_pureProbe.scanned;
++                            uint8_t* edge=*b, *target=edge?*(uint8_t**)(edge+0xd8):nullptr;
++                            if (!ts_roster::inBank((uintptr_t)base,count,(uintptr_t)target)) continue;
++                            float a=0,bw=0; if (!PureWindow(target,&a,&bw)) continue;
++                            const uint32_t targetId=*(uint32_t*)target, clip=*(uint32_t*)(target+4); if(!targetId) continue;
++                            bool duplicate=false; for(unsigned i=0;i<g_pureProbe.n;++i) if(g_pureProbe.rows[i].state==targetId && g_pureProbe.rows[i].clip==clip) duplicate=true;
++                            if(!duplicate) g_pureProbe.rows[g_pureProbe.n++]={targetId,clip,a,bw};
++                        }
++                    }
++                }
++                lastState=id; ++samples; ready=true;
++            }
++        }
++    } __except(EXCEPTION_EXECUTE_HANDLER) { ready=false; }
++    InterlockedExchange(&g_pureProbeState,ready?2:0);
++}
++static void PureProbeDrain() {
++    if(InterlockedCompareExchange(&g_pureProbeState,3,2)!=2) return;
++    const PureProbeSample s=g_pureProbe;
++    InterlockedExchange(&g_pureProbeState,0);
++    Log("pure probe: type %d bank %d from state %u clip %u, inspected %u edges, %u timed candidates (NOT approved moves)",s.type,s.group,s.source,s.clip,s.scanned,s.n);
++    for(unsigned i=0;i<s.n && i<32;++i) { const auto& r=s.rows[i]; Log("pure probe: state %u clip %u window %.3f..%.3f",r.state,r.clip,r.start,r.end); }
++}
++#else
++static void PureProbeTick(const ts_roster::Candidate&, uint8_t*, uint8_t*) {}
++static void PureProbeDrain() {}
++#endif
+--- a/test/project_roster_test.cpp
++++ b/test/project_roster_test.cpp
+@@ -5,7 +5,11 @@
+ int main(){using namespace ts_roster; unsigned n=0; auto ck=[&](bool b){assert(b);++n;};
+  int a=0,b=0,c=0; ck(!owned(&c,741,&a,&b,741)); ck(!owned(&a,740,&a,&b,741)); ck(owned(&a,741,&a,&b,741)); ck(owned(&b,741,&a,&b,741)); ck(!owned(nullptr,741,nullptr,nullptr,741));
+  for (const auto& x:candidates){ck(find(x.type)==&x); ck(matches(x,x.type,x.group,x.profile,x.model)); ck(!matches(x,x.type,x.group+1,x.profile,x.model)); ck(!matches(x,x.type,x.group,x.profile+1,x.model)); ck(!matches(x,x.type,x.group,x.profile,x.model+1));
+- const int clips[]={5510,5525,5515,5530}; for(int i=0;i<4;i++)for(int j=0;j<4;j++) ck(approvedState(x,x.states[i],clips[j])==(i==j));
++ const int clips[]={5510,5525,5515,5530}; for(int i=0;i<4;i++)for(int j=0;j<4;j++) ck(approvedState(x,x.states[i],clips[j])==(hasAttacks(x)&&i==j));
++ ck(enabled(x,true,false)==hasAttacks(x)); ck(enabled(x,false,true)==!hasAttacks(x)); ck(!enabled(x,false,false)); ck(enabled(x,true,true)); ck(!approvedState(x,0,5510));
+  for(int i=0;i<1200;i++)for(int j=0;j<20;j++){float a=i*.01f,b=a+j*.3f;ck(hitWindow(a,b,false)==(a>=.02f&&a<=8.f&&b>=a&&b<=10.f&&b-a<=5.f));ck(!hitWindow(a,b,true));}
+- } ck(!find(741));ck(!hitWindow(std::numeric_limits<float>::quiet_NaN(),1,false));ck(!hitWindow(1,std::numeric_limits<float>::infinity(),false));
++ } ck(!find(741)); ck(sizeof(candidates)/sizeof(*candidates)==16);
++ unsigned mapped=0; for(const auto& x:candidates) if(hasAttacks(x))++mapped; ck(mapped==2);
++ for (std::size_t n=1;n<=2000;n+=17) for(std::size_t i=0;i<=n;++i){ const std::uintptr_t b=0x10000; ck(inBank(b,n,b+i*0x140)==(i<n)); ck(!inBank(b,n,b+i*0x140+1)); }
++ ck(!inBank(0,1,0));ck(!inBank(0x10000,0,0x10000));ck(!inBank(0x10000,2001,0x10000));ck(!inBank(0x10000,2,0xffff));ck(!hitWindow(std::numeric_limits<float>::quiet_NaN(),1,false));ck(!hitWindow(1,std::numeric_limits<float>::infinity(),false));
+  std::printf("PASS: %u roster helper assertions (portable only)\n",n);}
+--- a/test/roster_rows_test.cpp
++++ b/test/roster_rows_test.cpp
+@@ -6,15 +6,23 @@
+ constexpr int VK_LBUTTON=1,VK_RBUTTON=2,kMoves=20;
+ struct AtkMove { int vk; const char* key; const char* name; int kind; unsigned ids[6]; };
+ struct FormAtk { int type; float reach; AtkMove m[kMoves]; };
+-#define TS_PURE_EXPERIMENT
+ const ShifterDef forms[]={
++    {"sentinel",-1,1.f,0,0,"sentinel"},
+ #include "../src/project_roster_forms.inc"
+ };
+ const FormAtk attacks[]={
++    {-1,1.f,{}},
+ #include "../src/project_roster_attacks.inc"
+ };
+ int main(){unsigned checks=0; auto ck=[&](bool b){assert(b);++checks;};
+- ck(sizeof(forms)/sizeof(*forms)==2);ck(sizeof(attacks)/sizeof(*attacks)==2);
++#if defined(TS_PURE_EXPERIMENT) && defined(TS_PURE_MOVEMENT_EXPERIMENT)
++ const unsigned expected=16;
++#elif defined(TS_PURE_EXPERIMENT)
++ const unsigned expected=2;
++#else
++ const unsigned expected=0;
++#endif
++ ck(sizeof(forms)/sizeof(*forms)==expected+1);ck(sizeof(attacks)/sizeof(*attacks)==expected+1);
+  const int clips[]={5510,5525,5515,5530},keys[]={VK_LBUTTON,VK_RBUTTON,'Q','E'};
+- for(int i=0;i<2;i++){const auto& f=forms[i];const auto& a=attacks[i];const auto* c=ts_roster::find(f.type);ck(c!=nullptr);ck(c->group==f.group);ck(f.base==0);ck(a.type==f.type);ck(a.reach>0.f);for(int j=0;j<4;j++){ck(a.m[j].vk==keys[j]);ck(ts_roster::approvedState(*c,a.m[j].ids[0],clips[j]));ck(a.m[j].ids[1]==0);}for(int j=4;j<kMoves;j++)ck(a.m[j].vk==0);}
+- std::printf("PASS: %u actual roster/include assertions\n",checks);}
++ for(unsigned i=1;i<=expected;i++){const auto& f=forms[i];const auto& a=attacks[i];const auto* c=ts_roster::find(f.type);ck(c!=nullptr);ck(c->group==f.group);ck(f.base==0);ck(a.type==f.type);ck(a.reach>0.f);for(unsigned j=1;j<i;j++)ck(forms[j].type!=f.type);const int n=ts_roster::hasAttacks(*c)?4:0;for(int j=0;j<n;j++){ck(a.m[j].vk==keys[j]);ck(ts_roster::approvedState(*c,a.m[j].ids[0],clips[j]));ck(a.m[j].ids[1]==0);}for(int j=n;j<kMoves;j++){ck(a.m[j].vk==0);ck(a.m[j].ids[0]==0);}}
++ std::printf("PASS: %u actual roster/include assertions (%u enabled forms)\n",checks,expected);}
+--- a/test/verify_native_roster.py
++++ b/test/verify_native_roster.py
+@@ -0,0 +1,42 @@
++"""Read-only verification against the locally supplied game, not a game patcher.
++Requires cryptography; args: AOT3.exe data0.arc data3.arc Moveset_Research.zip.
++"""
++import csv, hashlib, struct, sys, zipfile
++from pathlib import Path
++from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
++exe, arc0, arc3 = (Path(p).read_bytes() for p in sys.argv[1:4])
++pe=struct.unpack_from('<I',exe,60)[0]; assert exe[pe:pe+4]==b'PE\0\0'
++assert struct.unpack_from('<I',exe,pe+8)[0]==0x6b06aa53
++assert struct.unpack_from('<I',exe,pe+24+56)[0]==0x0435c000
++key=b''.join(exe[i:i+4][::-1] for i in range(0x3f2b3f4,0x3f2b3f4+32,4)); iv=exe[0x362e660:0x362e670]; tail=exe[0x362e310:0x362e440]
++u16=lambda b,o:struct.unpack_from('<H',b,o)[0]
++u32=lambda b,o:struct.unpack_from('<I',b,o)[0]
++def entry(b,i):
++    h,f,pad,n,o=struct.unpack_from('<QIIQQ',b,32+32*i); assert o+n<=len(b)
++    d=b[o:o+n]; l=n//16*16; r=bytearray(Cipher(algorithms.AES(key),modes.CBC(iv)).decryptor().update(d[:l])); last=d[l-16:l] if l else iv; prev=last[0]
++    for j,ct in enumerate(d[l:]):r.append(ct^tail[prev%19*16+j]^last[j]);prev=ct
++    return h,bytes(r)
++root=Path(__file__).resolve().parent.parent
++candidates=list(csv.DictReader((root/'Pure_Candidates.csv').open()))
++inv=list(csv.DictReader((root/'Pure_Native_Bank_Inventory.csv').open()))
++with zipfile.ZipFile(sys.argv[4]) as z:
++    refs=list(csv.DictReader(z.read('Native_Action_State_Groups.csv').decode('utf-8-sig').splitlines()))
++by_group={int(r['action_group']):int(r['entry']) for r in refs}
++_,ty=entry(arc0,164);_,pr=entry(arc0,421);_,mr=entry(arc0,166);_,mg=entry(arc0,6)
++assert len(candidates)==16 and len({r['character_type'] for r in candidates})==16
++by_type={}
++for r in candidates:
++    t=int(r['character_type']);g,p=struct.unpack_from('<HH',ty,t*36+8);m=u16(pr,p*120+102);a=u16(mg,g*52+44);h=u32(mr,m*16)
++    assert (g,p,m,a,h)==tuple(int(r[k],16 if k=='object_hash' else 10) for k in ['motion_group','profile_id','model_row','action_group','object_hash']); by_type[t]=(g,a)
++banks={g:entry(arc3,by_group[g])[1] for g in {a for _,a in by_type.values()}}
++seen=set(); reach=0
++for r in inv:
++    t,g,a,row,s,c=map(int,(r[k] for k in ['character_type','motion_group','action_group','row','state_id','clip_id']))
++    assert by_type[t]==(g,a);b=banks[a]; start=u32(b,4); end=u32(b,8); n=u32(b,start); off=start+16+row*144
++    assert start==80 and end==start+16+n*144 and end<=len(b) and 0<=row<n
++    assert (u32(b,off),u32(b,off+124))==(s,c)
++    assert (t,row) not in seen; seen.add((t,row)); reach+=r['classification']=='prior reach candidate'
++for t,(_,a) in by_type.items(): assert sum(i[0]==t for i in seen)==u32(banks[a],80)
++assert reach==8
++print(f'PASS: {len(candidates)} exact character/profile/model/group links; {len(banks)} distinct action tables; {len(seen)} per-profile state/clip rows; {reach} prior attack candidate pairs.')
++for label,b in [('AOT3.exe',exe),('data0.arc',arc0),('data3.arc',arc3)]:print(label,hashlib.sha256(b).hexdigest())
+--- a/Build_Movement_Lab.bat
++++ b/Build_Movement_Lab.bat
+@@ -0,0 +1,21 @@
++@echo off
++setlocal
++cd /d "%~dp0"
++call "%~dp0vcvars.cmd"
++if errorlevel 1 goto fail
++where cl >nul 2>nul
++if errorlevel 1 goto fail
++if not exist "movement_lab_build" mkdir "movement_lab_build"
++if exist "movement_lab_build\TitanShift_MovementLab.dll" del /q "movement_lab_build\TitanShift_MovementLab.dll"
++rc /nologo /fo movement_lab_build\version.res src\version.rc
++if errorlevel 1 goto fail
++cl /nologo /EHsc /O2 /MT /LD /W3 /DTITAN_RELEASE /DTS_PURE_EXPERIMENT /DTS_PURE_MOVEMENT_EXPERIMENT /Fe:movement_lab_build\TitanShift_MovementLab.dll src\dllmain.cpp movement_lab_build\version.res /Fo:movement_lab_build\ /link user32.lib gdi32.lib psapi.lib
++if errorlevel 1 goto fail
++if not exist "movement_lab_build\TitanShift_MovementLab.dll" goto fail
++echo Compilation completed. Experimental DLL, not a replacement for your existing installation. DO NOT install.
++pause
++exit /b 0
++:fail
++echo Build failed. No game files were changed. Visual Studio 2022 Desktop development with C++ is required.
++pause
++exit /b 1

@@ -1,0 +1,401 @@
+--- a/src/dllmain.cpp
++++ b/src/dllmain.cpp
+@@ -27,6 +27,7 @@
+ #include "project_actor_identity.h"
+ #include "project_combat.h"
+ #include "project_cooldown.h"
++#include "project_lock.h"
+ static const ts_roster::Candidate* PureExperiment(int type) {
+ #ifdef TS_PURE_EXPERIMENT
+     const auto* c = ts_roster::find(type);
+@@ -713,6 +714,7 @@
+ #include "scene.inc"
+ #include "queue.inc"
+ #include "pose.inc"
++static void LockCamera(float* out);
+ static void* CameraGetHook(void* self, int index, float* out) {
+     void* result = g_cameraGet(self, index, out); ArmAt(2);
+     if (index == 0 && out && *(void**)((uint8_t*)self + 0xd0)) {
+@@ -723,6 +725,7 @@
+         float game[0x140 / 4]; if (g_scene) memcpy(game, out, sizeof(game));
+         if (g_follow) FollowView(out);
+         if (g_scene) SceneView(game, out);
++        LockCamera(out);
+         HudTick((uint8_t*)g_follow);
+         if (g_anchorChar) Project(out);
+         if (dump && g_follow) DumpCamera("follow", out);
+@@ -2855,8 +2858,11 @@
+         f[0] = x / l; f[1] = z / l; return true;
+     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+ }
++static volatile LONG g_tfBusy = 0;
++#include "project_lock.inc"
+ static bool PickTitan(uint8_t* me, float hx, float hz, float deg, float range, float* out) {      // the Titan that lies best in this direction
+     float best = 1e9f; bool got = false; uint8_t* who = nullptr;
++    const auto lock=LockRead();const bool locked=lock.owner==me&&LockCurrent(lock,GetTickCount64());
+     __try {
+         const float* mp = (const float*)(me + 0x60); const float lim = cosf(deg * 0.01745329f);
+         uint8_t* pool = *(uint8_t**)(me + 0xae0);
+@@ -2865,18 +2871,19 @@
+             const uint64_t cnt = *(uint64_t*)(l + 0xaf0); if (cnt > 350) continue;
+             for (uint64_t i = 0; i < cnt; i++) {
+                 uint8_t* c = *(uint8_t**)(l + 8 * i);
+-                if (!c || c == me || (*(uint64_t*)(c + 0x90) & 2)) continue;
++                if (!c || c == me || (*(uint64_t*)(c + 0x90) & 2) || (locked && c!=lock.target)) continue;
+                 uint8_t* ctl = *(uint8_t**)(c + 0xb00);
+-                if (!ctl || *(uintptr_t*)ctl != g_base + kRvaControllerVt || Dying(ctl) || *(c + 0x20b) != 1) continue;
++                if (!ctl || (locked && ctl!=lock.ctl) || *(uintptr_t*)ctl != g_base + kRvaControllerVt || Dying(ctl) || *(c + 0x20b) != 1) continue;
+                 const float dx = *(float*)(c + 0x60) - mp[0], dz = *(float*)(c + 0x68) - mp[2], d = sqrtf(dx * dx + dz * dz);
+                 if (d < 100.f || d > range) continue;
+-                const float co = (dx * hx + dz * hz) / d; if (co < lim) continue;
++                const float co = (dx * hx + dz * hz) / d; if (!locked && co < lim) continue;
+                 const float score = d * (2.f - co); if (score < best) { best = score; out[0] = dx / d; out[1] = dz / d; who = c; got = true; }
+             }
+         }
+     } __except (EXCEPTION_EXECUTE_HANDLER) { got = false; }
+     if (got) g_aimTgt = who; return got;
+ }
++
+ // Held keys first, then where the camera looks, then where he faces, then whoever stands close. shot: without a Titan in sight it goes where the camera looks.
+ static bool ChooseHeading(uint8_t* me, float range, bool shot = false) {        // returns true when a Titan bent it
+     float h[2] = { 0.f, 1.f }, t[2]; Facing(me, h); const float f[2] = { h[0], h[1] }; const bool stick = g_stick[0] != 0.f || g_stick[1] != 0.f, cam = g_camOk && !g_scrOn; if (stick) { h[0] = g_stick[0]; h[1] = g_stick[1]; } else if (shot && cam) { h[0] = g_camFwd[0]; h[1] = g_camFwd[1]; }
+@@ -3007,7 +3014,7 @@
+             k = want / f; if (k > 7.f) k = 7.f;
+         }
+         if (node && idleEligible && g_drive && g_driveChar && g_pace == 1.f && g_tempo == 1.f && !Berserk() && !g_run.on && !g_want && !g_atkHeld && !g_atkActive && !g_jumping && !g_bUntil) {
+-            k = ts_project::idleRate(g_driveType, idleBase, id, *(int*)(node + 4), clk, k, true, g_hpFrac, g_hpOn && g_hpFor == g_driveChar);
++            k = ts_project::idleRate(g_driveType, idleBase, id, *(int*)(node + 4), clk, k, true, g_hpFrac, g_hpOn && g_hpFor == g_driveChar, LockIsOn());
+         }
+         *(float*)(slot0 + 0x54) = k; lset = k; g_paceSlot = slot0;
+     } __except (EXCEPTION_EXECUTE_HANDLER) {}
+@@ -3705,7 +3712,7 @@
+                 Log("force: transition %llx requested (state was %u)", (unsigned long long)t, cur);
+             }
+             HomeFollow(g_driveChar);
+-            g_drivenAt = GetTickCount(); if (g_traceCap) TraceAt('I', g_driveChar);
++            g_drivenAt = GetTickCount(); LockInput(dch,ctl); if (g_traceCap) TraceAt('I', g_driveChar);
+             AskDone(cmd - 0x1520 + 0x20, false);
+             if (g_holdOff && !pureForm) *(float*)(cmd - 0x1520 + g_holdOff) = g_holdVal;
+             static LONGLONG frameQ = 0; LARGE_INTEGER fqN, fqF; QueryPerformanceCounter(&fqN); QueryPerformanceFrequency(&fqF);
+@@ -3873,7 +3880,7 @@
+     }
+     g_driveCtl = ectl; g_driveType = CtlType(ectl);
+     g_playerCtl = pctl; g_playerType = CtlType(pctl);
+-    g_driveChar = eren->b; g_playerChar = p->b; g_atkEren = eren->b; g_atkTarget = nullptr; g_atkHeld = 0; g_atkActive = 0; g_atkSavedTeam = -1; g_run = {}; g_runOn = 0; g_want = 0;
++    LockReset(); g_driveChar = eren->b; g_playerChar = p->b; g_atkEren = eren->b; g_atkTarget = nullptr; g_atkHeld = 0; g_atkActive = 0; g_atkSavedTeam = -1; g_run = {}; g_runOn = 0; g_want = 0;
+     g_driveFrames = g_freezeFrames = g_inputFaults = g_pinFrames = 0;
+     g_ringHead = 0;
+     g_purePending = 0; g_savedTeam = -1; g_wpn = 0; g_roarAsk = 0; g_poiseT = (LONG)GetTickCount(); g_aimTgt = nullptr; if (g_driveTeam < 0) g_driveTeam = 0;      // he belongs to the Scouts' side: the Titans fight him, his squad does not
+@@ -3887,7 +3894,7 @@
+ }
+ 
+ static void DriveOff() {
+-    InterlockedExchange(&g_drive, 0);
++    InterlockedExchange(&g_drive, 0); LockReset();
+     LocoRestore(); SlowGate(false); Sleep(30); ShowScout(); WakeScout();
+     if (g_paceSlot) { __try { *(float*)(g_paceSlot + 0x54) = 1.f; } __except (EXCEPTION_EXECUTE_HANDLER) {} } g_paceSlot = nullptr; g_pace = 1.f; g_jmp.ph = 0; g_jumping = 0; g_camRun = 0; g_camAir = 0; g_want = 0; g_run.on = false; g_runOn = 0;
+     g_camH = 0.f;
+@@ -3906,7 +3913,7 @@
+ // F10 (or event Local\aot3titan_transform): the Scout becomes the Eren. An Eren (type 741, group 101) is created right next to the Scout, drive mode takes over him
+ // (camera, WASD, the Scout pinned to him and frozen) and the Titan keeps no target, so he never attacks. Pressing F10 again reverts: drive mode ends,
+ // the Scout is put on the ground in front of the Eren and the Eren is killed (hp 0; if he is still there after 6 s he is moved far away).
+-static volatile LONG g_tfBusy = 0, g_autoPreload = 1;
++static volatile LONG g_autoPreload = 1;
+ static LONG g_hideDefault = 0;                       // cm below the Titan for the parked Scout (0 = on the ground; script command hide <cm>). Held in the AIR he counts as falling and the game blacks the screen out and respawns him far away (NOTES 43b)
+ static int g_scoutTeamSaved = -1;                    // the Scout's team before the transformation (he joins the Titans' team meanwhile, so nothing attacks him)
+ static uint8_t* g_plSeen = nullptr;
+@@ -4297,36 +4304,54 @@
+     *na = n; for (const JumpDef& k : kJump) if (k.type == type && n < cap) { r[n++] = { fam ? PadName(PB_A, fam) : "SPACE", "Jump" }; break; }
+     if (BaseOf(type) != 700 && n < cap) r[n++] = { fam ? "STICK" : "SHIFT", fam ? "Run (full push)" : "Run" }; if (n < cap) r[n++] = { fam == 2 ? "L3+R3" : fam ? "LS+RS" : g_keyTfN, "Change back" }; return n;
+ }
++// Small click-through layered marker; no native HUD widget writes.
++static void LockMarkerTick(FxCtx& c,bool& shown){
++    const auto target=LockRead();LockMark m;AcquireSRWLockShared(&g_lockMutex);m=g_lockMark;ReleaseSRWLockShared(&g_lockMutex);
++    const auto now=GetTickCount64();int W,H;POINT org;
++    if(!g_panelOn||!LockCurrent(target,now)||m.owner!=target.owner||m.target!=target.target||m.epoch!=target.epoch||!ts_lock::fresh(now,m.stamp,150)||!FxTarget(&W,&H,&org)) {if(shown){ShowWindow(c.wnd,SW_HIDE);shown=false;}return;}
++    const int size=32,x=(int)((m.x*.5f+.5f)*W),y=(int)((.5f-m.y*.5f)*H);
++    if(x<size||y<size||x>W-size||y>H-size){if(shown){ShowWindow(c.wnd,SW_HIDE);shown=false;}return;}
++    if(!c.wnd)c.wnd=CreateWindowExA(WS_EX_LAYERED|WS_EX_TRANSPARENT|WS_EX_TOPMOST|WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW,"STATIC","",WS_POPUP,0,0,size,size,nullptr,nullptr,GetModuleHandleA(nullptr),nullptr);
++    if(!c.wnd)return;
++    if(!c.px){if(!FxDib(c,size,size))return;memset(c.px,0,size*size*4);for(int j=0;j<size;j++)for(int i=0;i<size;i++){int a=abs(i-16),b=abs(j-16);if((a>=10&&a<=12&&b>=5&&b<=12)||(b>=10&&b<=12&&a>=5&&a<=12)||(a<=1&&b<=1))c.px[j*size+i]=0xff50f050u;}}
++    POINT dst={org.x+x-size/2,org.y+y-size/2},src={0,0};SIZE sz={size,size};BLENDFUNCTION bf={AC_SRC_OVER,0,255,AC_SRC_ALPHA};
++    if(UpdateLayeredWindow(c.wnd,nullptr,&dst,&sz,c.dc,&src,0,&bf,ULW_ALPHA)){if(!shown){SetWindowPos(c.wnd,HWND_TOPMOST,dst.x,dst.y,size,size,SWP_NOACTIVATE|SWP_SHOWWINDOW);shown=true;}}else if(shown){ShowWindow(c.wnd,SW_HIDE);shown=false;}
++}
+ static DWORD WINAPI PanelThread(LPVOID) {
++    FxCtx marker; bool markerShown=false;
+     FxCtx c; c.wnd = CreateWindowExA(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, "STATIC", "", WS_POPUP, 0, 0, 16, 16, nullptr, nullptr, GetModuleHandleA(nullptr), nullptr);
+     int type = 0, lw = 0, lh = 0, hot = -2, fam = 0, la = -1, lx = 0, ly = 0, lcw = 0, lch = 0; bool redrew = true; LONG wpn = 0; float al = 0.f, dim = 1.f; bool shown = false; DWORD act = GetTickCount();      // dim: the panel stays quiet (60 %) while no move was played for a while
+-    unsigned priorTicks[kMoves] = {}; int priorBars[kMoves] = {}; bool priorTimed[kMoves] = {};
++    bool previousLock=false; unsigned priorTicks[kMoves] = {}; int priorBars[kMoves] = {}; bool priorTimed[kMoves] = {};
+     while (!g_panelQuitReq) {
+         PumpMsgs();
+         __try {
++            LockMarkerTick(marker,markerShown);
+             const bool on = g_panelOn && g_transformed && g_drive && GetTickCount() - g_drivenAt < 400 && (g_fxDump || FxGameInFront()); int W, H; POINT org;
+             al += on ? 0.12f : -0.25f; al = al > 1.f ? 1.f : al < 0.f ? 0.f : al;
+             if (al <= 0.f || !FxTarget(&W, &H, &org)) { if (shown) { ShowWindow(c.wnd, SW_HIDE); shown = false; } Sleep(120); continue; }
+             uint8_t* me = g_driveChar; const int ty = me ? (int)*(uint16_t*)(me + 0x44) : type, ht = (int)g_moveHot;
+             const int fm = (int)g_padUi; const LONG wp = g_wpn;
+-            PanelRow r[kMoves + 4] = {}; int na = 0; const int n = PanelRows(ty, r, kMoves + 4, fm, &na);
++            PanelRow r[kMoves + 5] = {}; int na = 0; const int n = PanelRows(ty, r, kMoves + 4, fm, &na);
++            const bool locked=LockIsOn();
+             bool timeChanged = false; for (int j=0;j<kMoves;j++) {
+                 const bool timed = j<na && r[j].timed; const unsigned ticks = timed ? r[j].ticks : 0; const int bar = timed ? r[j].bar : -1;
+                 timeChanged |= timed!=priorTimed[j] || ticks!=priorTicks[j] || bar!=priorBars[j];
+             }
+-            const bool changed = ty != type || W != lw || H != lh || ht != hot || fm != fam || wp != wpn;
++            const bool changed = locked!=previousLock || ty != type || W != lw || H != lh || ht != hot || fm != fam || wp != wpn;
+             if (changed || timeChanged) {
+                 if(changed) act = GetTickCount(); const char* nm = "TITAN"; for (int i = 0; i < (int)(sizeof(kShifters) / sizeof(kShifters[0])); i++) if (kShifters[i].type == ty) nm = kShifters[i].title;
+-                PanelLay L; PanelLayout(H, nm, r, na, n - na, L); if (!FxDib(c, L.w, L.h)) { Sleep(500); continue; }
+-                PanelDraw(c, L, nm, r, na, n - na, ht); if (g_fxDump && (ty != type || fm != fam)) FxWriteBmp(c, 80 + ty / 10 % 10); type = ty; lw = W; lh = H; hot = ht; fam = fm; redrew = true; wpn = wp;
++                char title[160]; _snprintf_s(title,sizeof(title),_TRUNCATE,"%s %s",locked?"[LOCK ON]":"[LOCK OFF]",nm);
++                PanelLay L; PanelLayout(H, title, r, na, n - na, L); if (!FxDib(c, L.w, L.h)) { Sleep(500); continue; }
++                PanelDraw(c, L, title, r, na, n - na, ht, locked?1:0); previousLock=locked; if (g_fxDump && (ty != type || fm != fam)) FxWriteBmp(c, 80 + ty / 10 % 10); type = ty; lw = W; lh = H; hot = ht; fam = fm; redrew = true; wpn = wp;
+                 for(int j=0;j<kMoves;j++){priorTimed[j]=j<na&&r[j].timed;priorTicks[j]=priorTimed[j]?r[j].ticks:0;priorBars[j]=priorTimed[j]?r[j].bar:-1;}
+             }
+             dim += ((GetTickCount() - act > 9000 ? 0.6f : 1.f) - dim) * 0.08f; BLENDFUNCTION bf = { AC_SRC_OVER, 0, (BYTE)(255.f * al * dim), AC_SRC_ALPHA }; POINT dst = { org.x + (int)(W * 0.992f) - c.w, org.y + (int)(H * 0.975f) - c.h }, src = { 0, 0 }; SIZE sz = { c.w, c.h };
+-            { const int a8 = bf.SourceConstantAlpha; if (shown && !redrew && a8 == la && dst.x == lx && dst.y == ly && c.w == lcw && c.h == lch) { Sleep(40); continue; } la = a8; lx = dst.x; ly = dst.y; lcw = c.w; lch = c.h; redrew = false; }      // nothing changed: the window is not handed to the compositor again
++            { const int a8 = bf.SourceConstantAlpha; if (shown && !redrew && a8 == la && dst.x == lx && dst.y == ly && c.w == lcw && c.h == lch) { Sleep(markerShown?16:40); continue; } la = a8; lx = dst.x; ly = dst.y; lcw = c.w; lch = c.h; redrew = false; }      // nothing changed: the window is not handed to the compositor again
+             UpdateLayeredWindow(c.wnd, nullptr, &dst, &sz, c.dc, &src, 0, &bf, ULW_ALPHA); if (!shown) { SetWindowPos(c.wnd, HWND_TOPMOST, dst.x, dst.y, c.w, c.h, SWP_NOACTIVATE | SWP_SHOWWINDOW); shown = true; }
+-        } __except (EXCEPTION_EXECUTE_HANDLER) { Log("panel: fault"); Sleep(2000); }
+-        Sleep(al < 1.f ? 16 : 40);
+-    }
++        } __except (EXCEPTION_EXECUTE_HANDLER) { if(markerShown){ShowWindow(marker.wnd,SW_HIDE);markerShown=false;} Log("panel: fault"); Sleep(2000); }
++        Sleep(al < 1.f || markerShown ? 16 : 40);
++    }
++    if(marker.wnd) DestroyWindow(marker.wnd); if(marker.dc){SelectObject(marker.dc,marker.old);DeleteObject(marker.bmp);DeleteDC(marker.dc);}
+     if (c.wnd) DestroyWindow(c.wnd); return 0;
+ }
+ static LRESULT CALLBACK KeepProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+@@ -5047,7 +5072,7 @@
+         bool focus = GameHasFocus();
+         bool f6 = kDevTools && focus && (GetAsyncKeyState(VK_F6) & 0x8000);
+         bool f7 = kDevTools && focus && (GetAsyncKeyState(VK_F7) & 0x8000);
+-        bool f8 = kDevTools && focus && (GetAsyncKeyState(VK_F8) & 0x8000);
++        bool f8 = kDevTools && !g_transformed && focus && (GetAsyncKeyState(VK_F8) & 0x8000);
+         bool f9 = kDevTools && focus && (GetAsyncKeyState(VK_F9) & 0x8000);
+         bool f10 = focus && (GetAsyncKeyState(g_keyTf) & 0x8000);
+         bool f11 = focus && (GetAsyncKeyState(g_keyNx) & 0x8000);
+--- a/src/fx.inc
++++ b/src/fx.inc
+@@ -81,10 +81,11 @@
+     L.w = (int)ceilf((std::max)((std::max)(L.nx + nw, L.statusRight), L.pad + tw) + L.pad * 1.4f);
+     L.y0 = L.pad + rh * 0.5f; L.yMoves = L.pad + rh * 1.9f; L.yFoot = L.yMoves + na * rh + (na && nc ? rh * 0.55f : 0.f); L.h = (int)ceilf(L.yFoot + nc * rh + L.pad);
+ }
+-static void PanelDraw(FxCtx& c, const PanelLay& L, const char* title, const PanelRow* rows, int na, int nc, int hot) {
++static void PanelDraw(FxCtx& c, const PanelLay& L, const char* title, const PanelRow* rows, int na, int nc, int hot, int lockState=-1) {
+     const int W = c.w, H = c.h; const float rh = L.rh; FxLayer Ly; FxLayerInit(Ly, c); memset(c.px, 0, (size_t)W * H * 4);
+     int kpx, npx, tpx, sp; PanelPx(rh, &kpx, &npx, &tpx, &sp);
+-    FxText(c, Ly, title, tpx, FW_SEMIBOLD, L.pad, L.y0, 0, 255, sp);
++    if(lockState<0) FxText(c,Ly,title,tpx,FW_SEMIBOLD,L.pad,L.y0,0,255,sp);
++    else {const char* tag=lockState?"[LOCK ON]":"[LOCK OFF]";size_t n=strlen(tag);FxText(c,Ly,tag,tpx,FW_SEMIBOLD,L.pad,L.y0,0,lockState?253:254,sp);FxText(c,Ly,title+n,tpx,FW_SEMIBOLD,L.pad+FxTextWidth(tag,tpx,FW_SEMIBOLD,sp)+sp,L.y0,0,255,sp);}
+     auto key = [&](const PanelRow& r, float cy, uint8_t g) {
+         if (!PanelShape(r.key)) { FxText(c, Ly, r.key, kpx, FW_SEMIBOLD, L.pad, cy, 0, g); return; }
+         const int sh = r.key[0]; const float R0 = rh * 0.27f, th = (std::max)(1.1f, rh * 0.06f), cx = L.pad + rh * 0.55f;                       // square, triangle, circle, cross in thin lines
+@@ -111,5 +112,5 @@
+     for (int i = 0; i < nc; i++) { const float cy = L.yFoot + (i + 0.5f) * rh; key(rows[na + i], cy, 150); FxText(c, Ly, rows[na + i].name, npx, FW_NORMAL, L.nx, cy, 0, 175); }
+     FxFinish(c, Ly, (std::max)(2, (int)(rh * 0.10f)), 1.25f);
+     // Only reserved countdown mask value 254 is tinted; premultiplied alpha remains intact.
+-    for(size_t i=0;i<Ly.g.size();i++) if(Ly.g[i]==254) { const uint32_t px=c.px[i], v=px&255u, lo=(v*70u+127u)/255u; c.px[i]=(px&0xff000000u)|(v<<16)|(lo<<8)|lo; }
++    for(size_t i=0;i<Ly.g.size();i++) if(Ly.g[i]==254||Ly.g[i]==253) { const uint32_t px=c.px[i], v=px&255u, lo=(v*70u+127u)/255u; c.px[i]=(px&0xff000000u)|(Ly.g[i]==253?((lo<<16)|(v<<8)|lo):((v<<16)|(lo<<8)|lo)); }
+ }
+--- a/src/project_tuning.h
++++ b/src/project_tuning.h
+@@ -47,7 +47,7 @@
+     {763,760,460000u,0.940000f,3.433333333f,0.040000f},
+     {764,760,460000u,0.940000f,3.433333333f,0.040000f},
+ };
+-inline float idleRate(int form,int base,std::uint32_t state,int clip,float time,float speed,bool eligible,float hp,bool hpValid) {
++inline float idleRate(int form,int base,std::uint32_t state,int clip,float time,float speed,bool eligible,float hp,bool hpValid,bool locked=false) {
+     if(!eligible || clip!=5000 || !(speed>=.25f && speed<=2.5f)) return speed;
+     for(const auto& p:idles) if(p.form==form && p.base==base && p.state==state) {
+         float rate=speed*p.rate;
+@@ -55,6 +55,7 @@
+         float phase=std::fmod(time,p.seconds)/p.seconds*2.f;
+         float a=p.amplitude; if(phase>=1.f){phase-=1.f;a=-a;}
+         const float q=phase*(1.f-phase);
++        if(locked) a=a*.5f+.065f;
+         if(hpValid && hp>=0.f && hp<.4f) a-=(.4f-hp)*.30f;
+         rate*=1.f+a*16.f*q*q;
+         return rate>2.5f?2.5f:rate;
+--- a/src/project_lock.h
++++ b/src/project_lock.h
+@@ -0,0 +1,49 @@
++#pragma once
++#include <cmath>
++#include <cstdint>
++namespace ts_lock {
++inline bool finite(float x){return x>-1e8f&&x<1e8f;}
++inline float clamp(float x,float a,float b){return x<a?a:x>b?b:x;}
++inline int unit(float*x,float*z){float n=*x**x+*z**z;if(!(n>1e-8f&&n<1e15f))return 0;float r=std::sqrt(n);*x/=r;*z/=r;return 1;}
++struct Key { bool down=true; bool edge(bool allowed,bool pressed,bool chord){if(!allowed||chord){down=true;return false;}bool e=pressed&&!down;down=pressed;return e;} };
++inline float score(float dx,float dz,float fx,float fz,bool acquiring){float d2=dx*dx+dz*dz;if(!(d2>1.f&&d2<(acquiring?144000000.f:225000000.f)))return -1.f;float d=std::sqrt(d2);float co=(dx*fx+dz*fz)/d;if(acquiring&&!(co>=.5f))return -1.f;return acquiring?d*(2.f-co):0.f;}
++inline bool fresh(std::uint64_t now,std::uint64_t stamp,std::uint64_t limit){return stamp&&now>=stamp&&now-stamp<=limit;}
++inline int rotate_camera(float *p,float dx,float dz){
++ if(!unit(&dx,&dz))return 0;float ex=p[0],ey=p[1],ez=p[2],lx=p[4],lz=p[6];if(!finite(ex)||!finite(ey)||!finite(ez)||!finite(lx)||!finite(lz))return 0;
++ float ox=lx-ex,oz=lz-ez;float len=std::sqrt(ox*ox+oz*oz);if(!(len>1.0f&&len<100000.0f))return 0;ox/=len;oz/=len;
++ float c=ox*dx+oz*dz,s=ox*dz-oz*dx;float nx=lx-dx*len,nz=lz-dz*len;
++ // View matrices and projection must look like valid affine camera matrices. Abort before any write on mismatch.
++ float *v=p+12,*v2=p+28,*proj=p+44,*vp=p+60;
++ for(int i=0;i<16;i++)if(!finite(v[i])||!finite(v2[i])||!finite(proj[i]))return 0;
++ if(!(v[3]>-.001f&&v[3]<.001f&&v[7]>-.001f&&v[7]<.001f&&v[11]>-.001f&&v[11]<.001f&&v[15]>.999f&&v[15]<1.001f))return 0;
++ if(!(v2[3]>-.001f&&v2[3]<.001f&&v2[7]>-.001f&&v2[7]<.001f&&v2[11]>-.001f&&v2[11]<.001f&&v2[15]>.999f&&v2[15]<1.001f))return 0;
++ // Existing camera basis must be orthonormal and horizontal right vector must be perpendicular to look.
++ float dot=v[0]*ox+v[8]*oz,n=v[0]*v[0]+v[4]*v[4]+v[8]*v[8];if(!(dot>-.05f&&dot<.05f&&n>.90f&&n<1.10f))return 0;
++ for(int j=0;j<2;j++){float *m=j?v2:v;for(int i=0;i<3;i++){float a=m[i],b=m[8+i];float na=c*a-s*b,nb=s*a+c*b;m[12+i]+=ex*a+ez*b-nx*na-nz*nb;m[i]=na;m[8+i]=nb;}}
++ p[0]=nx;p[2]=nz;
++ for(int r=0;r<4;r++)for(int i=0;i<4;i++)vp[4*r+i]=v[4*r]*proj[i]+v[4*r+1]*proj[4+i]+v[4*r+2]*proj[8+i]+v[4*r+3]*proj[12+i];
++ return 1;
++}
++inline int smooth_yaw(float *x,float *z,float tx,float tz,float dt){
++ if(!unit(x,z)||!unit(&tx,&tz)||!(dt>=0&&dt<=.05f))return 0;
++ float a=*x,b=*z,d=a*tx+b*tz,c=tx*b-tz*a;float k=dt/(.075f+dt);float nx,nz;
++ if(d<-.85f){float step=dt*4.5f*(c<0?-1:1);nx=a+b*step;nz=b-a*step;}
++ else{nx=a+(tx-a)*k;nz=b+(tz-b)*k; if(!unit(&nx,&nz))return 0;float turn=nx*b-nz*a, dot=nx*a+nz*b,lim=dt*4.5f; if(dot<=0||turn>lim*dot||turn< -lim*dot){float step=lim*(c<0?-1:1);nx=a+b*step;nz=b-a*step;}}
++ if(!unit(&nx,&nz))return 0;*x=nx;*z=nz;return 1;
++}
++/* Existing horizontal orbit method is retained. Pitch is calculated from actual eye-to-target geometry. */
++inline int pitch_to(float*p,float b){
++ float x=p[4]-p[0],z=p[6]-p[2],h=std::sqrt(x*x+z*z);if(!(h>1&&h<100000)||!finite(b))return 0;
++ float a=(p[5]-p[1])/h;if(!(a>-.9f&&a<.9f&&b>=-.9f&&b<=.9f))return 0;
++ float ra=1/std::sqrt(1+a*a),rb=1/std::sqrt(1+b*b),c=ra*rb*(1+a*b),s=ra*rb*(b-a);float*v=p+12,*v2=p+28,*pr=p+44,*vp=p+60;
++ if(!(v[6]>a*ra-.03f&&v[6]<a*ra+.03f&&v[5]>ra-.03f&&v[5]<ra+.03f))return 0;
++ for(int j=0;j<2;j++){float*m=j?v2:v;for(int r=0;r<4;r++){float u=m[4*r+1],f=m[4*r+2];m[4*r+1]=c*u-s*f;m[4*r+2]=s*u+c*f;}}
++ p[5]=p[1]+h*b;for(int r=0;r<4;r++)for(int i=0;i<4;i++)vp[4*r+i]=v[4*r]*pr[i]+v[4*r+1]*pr[4+i]+v[4*r+2]*pr[8+i]+v[4*r+3]*pr[12+i];return 1;
++}
++inline int project(const float*p,float x,float y,float z,float*out){
++ const float*m=p+60;for(int i=0;i<16;i++)if(!finite(m[i]))return 0;
++ float w=x*m[3]+y*m[7]+z*m[11]+m[15];if(!(w>1&&w<1e8f))return 0;
++ float nx=(x*m[0]+y*m[4]+z*m[8]+m[12])/w,ny=(x*m[1]+y*m[5]+z*m[9]+m[13])/w,nz=(x*m[2]+y*m[6]+z*m[10]+m[14])/w;
++ if(!(nx>=-1&&nx<=1&&ny>=-1&&ny<=1&&nz>=0&&nz<=1.001f))return 0;out[0]=nx;out[1]=ny;return 1;
++}
++}
+--- a/src/project_lock.inc
++++ b/src/project_lock.inc
+@@ -0,0 +1,66 @@
++// Player-only lock. Input hook owns selection; camera and panel consume value snapshots.
++struct LockSnapshot { uint8_t* owner; uint8_t* target; uint8_t* ctl; float x,y,z; ULONGLONG stamp; LONG epoch; };
++struct LockMark { float x,y; ULONGLONG stamp; LONG epoch; uint8_t* owner; uint8_t* target; };
++static SRWLOCK g_lockMutex=SRWLOCK_INIT;
++static LockSnapshot g_lockSnap={}; static LockMark g_lockMark={};
++static volatile LONG g_lockEpoch=0; // lifecycle invalidation, even if native address is recycled
++static LockSnapshot LockRead(){AcquireSRWLockShared(&g_lockMutex);const auto v=g_lockSnap;ReleaseSRWLockShared(&g_lockMutex);return v;}
++static void LockPublish(LockSnapshot v){AcquireSRWLockExclusive(&g_lockMutex);g_lockSnap=v;ReleaseSRWLockExclusive(&g_lockMutex);}
++static void LockMarkPublish(LockMark v){AcquireSRWLockExclusive(&g_lockMutex);g_lockMark=v;ReleaseSRWLockExclusive(&g_lockMutex);}
++static LONG LockEpoch(){return InterlockedCompareExchange(&g_lockEpoch,0,0);}
++static bool LockActive(){return g_transformed&&!g_tfBusy&&g_drive&&g_driveChar&&g_follow==g_driveChar&&!g_scene&&!g_scrOn&&GameHasFocus();}
++static bool LockCurrent(const LockSnapshot& v,ULONGLONG now){return LockActive()&&v.owner==g_driveChar&&v.target&&v.epoch==LockEpoch()&&ts_lock::fresh(now,v.stamp,200);}
++static bool LockIsOn(){return LockCurrent(LockRead(),GetTickCount64());}
++static void LockReset(){InterlockedIncrement(&g_lockEpoch);LockPublish({});LockMarkPublish({});}
++static void LockInput(uint8_t* me,uint8_t* ctl){
++    static uint8_t* prevOwner=nullptr,*prevCtl=nullptr;static LONG prevEpoch=-1;static ts_lock::Key key;
++    const LONG epoch=LockEpoch();const ULONGLONG now=GetTickCount64();
++    const uint32_t pad=PadDown();const bool chord=(pad&PB_L3)!=0;
++    const bool allowed=LockActive()&&OwnsActor(me);
++    const bool pressed=(g_keyTf!=VK_F8&&g_keyNx!=VK_F8&&(GetAsyncKeyState(VK_F8)&0x8000)!=0)||(pad&PB_R3)!=0;
++    if(prevOwner!=me||prevCtl!=ctl||prevEpoch!=epoch){prevOwner=me;prevCtl=ctl;prevEpoch=epoch;key.down=true;LockPublish({});}
++    const bool edge=key.edge(allowed,pressed,chord);
++    if(!allowed||chord){LockPublish({});return;}
++    auto prior=LockRead();const bool held=prior.owner==me&&prior.target&&prior.epoch==epoch&&ts_lock::fresh(now,prior.stamp,200);
++    if(edge&&held){LockPublish({});Log("titan lock: OFF");return;}
++    if(!edge&&!held){LockPublish({});return;}
++    float fx=g_camFwd[0],fz=g_camFwd[1];if(edge&&(!g_camOk||!ts_lock::unit(&fx,&fz))){LockPublish({});return;}
++    LockSnapshot next={};float best=1e30f;
++    __try {
++        auto pool=*(uint8_t**)(me+0xae0);const float* pos=(const float*)(me+0x60);
++        for(int li=0;pool&&li<2;li++){
++            auto list=*(uint8_t**)(pool+8*li);if(!list)continue;auto n=*(uint64_t*)(list+0xaf0);if(n>350)continue;
++            for(uint64_t i=0;i<n;i++){
++                auto c=*(uint8_t**)(list+8*i);if(!c||c==me||(!edge&&c!=prior.target))continue;
++                if(*(uint8_t**)(c+0xae0)!=pool||(*(uint64_t*)(c+0x90)&(2ull|(1ull<<63)))||c[0x20b]!=1)continue;
++                auto tc=*(uint8_t**)(c+0xb00);if(!tc||(!edge&&tc!=prior.ctl)||*(uintptr_t*)tc!=g_base+kRvaControllerVt||Dying(tc))continue;
++                const float* t=(const float*)(c+0x60);float h=*(float*)(c+0x30);
++                if(!(h>1&&h<30000)||!ts_lock::finite(t[0])||!ts_lock::finite(t[1])||!ts_lock::finite(t[2]))continue;
++                float sc=ts_lock::score(t[0]-pos[0],t[2]-pos[2],fx,fz,edge);if(sc<0||sc>=best)continue;
++                best=sc;next={me,c,tc,t[0],t[1]+.7f*h,t[2],now,epoch};
++            }
++        }
++    } __except(EXCEPTION_EXECUTE_HANDLER){next={};}
++    LockPublish(next);if(edge)Log(next.target?"titan lock: ON":"titan lock: no eligible target");else if(!next.target)Log("titan lock: target lost");
++}
++static void LockCamera(float* out){
++    static uint8_t* owner=nullptr,*target=nullptr;static LONG epoch=-1;static ULONGLONG last=0;static float yawx=0,yawz=1,pitch=0;
++    const auto t=LockRead();const auto now=GetTickCount64();LockMark marker={};
++    if(!LockCurrent(t,now)){owner=target=nullptr;LockMarkPublish(marker);return;}
++    // Copy before math: no partial native matrix update if guards reject layout.
++    float p[80];memcpy(p,out,sizeof(p));float vx=p[4]-p[0],vz=p[6]-p[2],h=sqrtf(vx*vx+vz*vz);
++    if(!(h>1&&h<100000)||!ts_lock::unit(&vx,&vz)){LockMarkPublish(marker);return;}
++    float nativePitch=(p[5]-p[1])/h;if(!(nativePitch>-.9f&&nativePitch<.9f)){LockMarkPublish(marker);return;}
++    float tx=t.x-p[4],tz=t.z-p[6];if(!ts_lock::unit(&tx,&tz)){tx=t.x-p[0];tz=t.z-p[2];if(!ts_lock::unit(&tx,&tz)){LockMarkPublish(marker);return;}}
++    bool fresh=owner!=t.owner||target!=t.target||epoch!=t.epoch||!ts_lock::fresh(now,last,200);float dt=fresh?0.f:ts_lock::clamp((float)(now-last)*.001f,0,.05f);
++    if(fresh){owner=t.owner;target=t.target;epoch=t.epoch;yawx=vx;yawz=vz;pitch=nativePitch;}last=now;
++    if(ts_lock::smooth_yaw(&yawx,&yawz,tx,tz,dt)&&ts_lock::rotate_camera(p,yawx,yawz)){
++        float depth=(t.x-p[0])*yawx+(t.z-p[2])*yawz;
++        if(depth>1&&ts_lock::finite(depth)){float goal=ts_lock::clamp((t.y-p[1])/depth,-.9f,.9f);pitch+=ts_lock::clamp((goal-pitch)*dt/(.09f+dt),-dt*2.4f,dt*2.4f);}
++        if(!ts_lock::pitch_to(p,ts_lock::clamp(pitch,-.9f,.9f)))pitch=nativePitch;
++        // Preserve the original follow camera's near/far and FOV, update movement basis.
++        memcpy(out,p,sizeof(p));SaveCamera(out);for(int i=0;i<3;i++){g_earEye[i]=p[i];g_earAt[i]=p[4+i];}
++    }
++    float xy[2];if(ts_lock::project(out,t.x,t.y,t.z,xy))marker={xy[0],xy[1],now,t.epoch,t.owner,t.target};
++    LockMarkPublish(marker);
++}
+--- a/test/project_lock_test.cpp
++++ b/test/project_lock_test.cpp
+@@ -0,0 +1,25 @@
++#include "../src/project_lock.h"
++#include "../src/project_tuning.h"
++#include <cassert>
++#include <cstdio>
++#include <random>
++#include <cstring>
++#include <limits>
++using namespace ts_lock;
++int main(){
++ unsigned n=0;auto ck=[&](bool b){assert(b);++n;};
++ Key k;ck(!k.edge(true,true,false));ck(!k.edge(true,false,false));ck(k.edge(true,true,false));ck(!k.edge(true,true,false));ck(!k.edge(true,true,true));ck(!k.edge(true,true,false));ck(!k.edge(false,false,false));ck(!k.edge(true,true,false));ck(!k.edge(true,false,false));ck(k.edge(true,true,false));
++ ck(score(0,1000,0,1,true)==1000);ck(score(0,-1000,0,1,true)<0);ck(score(0,-1000,0,1,false)==0);ck(score(0,12000,0,1,true)<0);ck(score(0,14999,0,1,false)==0);ck(score(0,15000,0,1,false)<0);ck(!fresh(100,0,200));ck(fresh(1200,1000,200));ck(!fresh(1201,1000,200));ck(!fresh(100,200,200));
++ std::mt19937 rng(42);std::uniform_real_distribution<float> ang(-3.14159265f,3.14159265f),dt(0,.05f),pit(-.8f,.8f);
++ for(int i=0;i<40000;i++){float a=ang(rng),b=ang(rng),t=dt(rng),x=sin(a),z=cos(a),tx=sin(b),tz=cos(b);ck(smooth_yaw(&x,&z,tx,tz,t));ck(std::abs(x*x+z*z-1)<1e-5);auto delta=[](float a,float b){return std::abs(std::atan2(std::sin(a-b),std::cos(a-b)));};float now=atan2(x,z);ck(delta(now,a)<=4.5f*t+2e-6f);ck(delta(now,b)<=delta(a,b)+2e-6f);}
++ for(int i=0;i<4000;i++){
++ float p[80]={};float a=ang(rng),b=pit(rng),x=sin(a),z=cos(a),c=1/std::sqrt(1+b*b);p[0]=-1200*x;p[1]=1000-1200*b;p[2]=-1200*z;p[5]=1000;
++ float*v=p+12,*pr=p+44;v[0]=z;v[4]=0;v[8]=-x;v[1]=-x*b*c;v[5]=c;v[9]=-z*b*c;v[2]=x*c;v[6]=b*c;v[10]=z*c;v[15]=1;for(int j=0;j<3;j++)v[12+j]=-(p[0]*v[j]+p[1]*v[4+j]+p[2]*v[8+j]);memcpy(p+28,v,64);
++ pr[0]=1.3;pr[5]=1.8;pr[10]=.0001;pr[11]=1;pr[14]=1;float angle=ang(rng);ck(rotate_camera(p,sin(angle),cos(angle)));ck(pitch_to(p,pit(rng)));for(int j=0;j<3;j++)ck(std::abs(p[0]*v[j]+p[1]*v[4+j]+p[2]*v[8+j]+v[12+j])<.002f);
++ float xy[2];ck(project(p,p[0]+v[2]*1000,p[1]+v[6]*1000,p[2]+v[10]*1000,xy));ck(std::abs(xy[0])<1e-5&&std::abs(xy[1])<1e-5);ck(!project(p,p[0]-v[2]*1000,p[1]-v[6]*1000,p[2]-v[10]*1000,xy));
++ for(int j=0;j<16;j++){float expected=0;for(int l=0;l<4;l++)expected+=v[j/4*4+l]*pr[l*4+j%4];ck(std::abs(expected-p[60+j])<.001f);}
++ float prev[80];memcpy(prev,p,sizeof p);ck(!pitch_to(p,std::numeric_limits<float>::quiet_NaN()));ck(!memcmp(prev,p,sizeof p));
++ }
++ for(auto& p:ts_project::idles){for(int i=0;i<=1000;i++){float t=p.seconds*i/1000.f;float a=ts_project::idleRate(p.form,p.base,p.state,5000,t,1,true,1,true,true);ck(a>=p.rate-1e-6f&&a<=p.rate*1.1f);ck(ts_project::idleRate(p.form,p.base,p.state,5001,t,1,true,1,true,true)==1);}}
++ std::printf("PASS: %u portable lock math, key-edge, range, projection, idle cadence assertions\n",n);
++}
+--- a/test/project_lock_integration_test.cpp
++++ b/test/project_lock_integration_test.cpp
+@@ -0,0 +1,28 @@
++// Compile the actual integration include with synthetic native actors and minimal OS shims.
++// These shims do not emulate SEH or Windows thread scheduling.
++#include "../src/project_lock.h"
++#include <cstdint>
++#include <cstring>
++#include <cassert>
++#include <cstdio>
++#include <mutex>
++#include <shared_mutex>
++using LONG=long;using ULONGLONG=uint64_t;using std::uint8_t;using std::uint32_t;using std::uint64_t;using std::uintptr_t;
++using SRWLOCK=std::shared_mutex;
++#define SRWLOCK_INIT {}
++#define __try try
++#define __except(x) catch(...)
++void AcquireSRWLockShared(SRWLOCK*p){p->lock_shared();}void ReleaseSRWLockShared(SRWLOCK*p){p->unlock_shared();}void AcquireSRWLockExclusive(SRWLOCK*p){p->lock();}void ReleaseSRWLockExclusive(SRWLOCK*p){p->unlock();}
++LONG InterlockedCompareExchange(volatile LONG*p,LONG n,LONG expected){return __sync_val_compare_and_swap(p,expected,n);}LONG InterlockedIncrement(volatile LONG*p){return __sync_add_and_fetch(p,1);}
++constexpr uint32_t PB_L3=256,PB_R3=512;constexpr int VK_F8=0x77; int g_keyTf=0x79,g_keyNx=0x7a;bool g_transformed=true,g_drive=true,g_tfBusy=false,g_scene=false,g_scrOn=false,focus=true,owned=true,pressed=false,g_camOk=true;
++uint8_t *g_driveChar=nullptr,*g_follow=nullptr;float g_camFwd[]={0,1},g_earEye[3],g_earAt[3];uint64_t now=1000;uint32_t pad=0;uintptr_t g_base=0;constexpr uintptr_t kRvaControllerVt=123456;
++ULONGLONG GetTickCount64(){return now;}bool GameHasFocus(){return focus;}bool OwnsActor(uint8_t*p){return owned&&p==g_driveChar;}uint32_t PadDown(){return pad;}short GetAsyncKeyState(int){return pressed?(short)0x8000:0;}
++bool Dying(uint8_t*p){return p[0x20]!=0;}void Log(const char*){}void SaveCamera(float*){}
++#include "../src/project_lock.inc"
++struct Actor {alignas(8) uint8_t mem[0xb20]={};alignas(8) uint8_t ctl[0x40]={};void init(void* pool,float x,float z){*(void**)(mem+0xae0)=pool;*(void**)(mem+0xb00)=ctl;*(uintptr_t*)ctl=kRvaControllerVt;mem[0x20b]=1;*(float*)(mem+0x30)=1000;*(float*)(mem+0x60)=x;*(float*)(mem+0x68)=z;}};
++int main(){unsigned n=0;auto ck=[&](bool b){assert(b);n++;};Actor a,b,c;alignas(8) uint8_t list[0xaf8]={};void* pool[2]={list,nullptr};a.init(pool,0,0);b.init(pool,200,2000);c.init(pool,1000,2200);*(void**)list=b.mem;*(void**)(list+8)=c.mem;*(uint64_t*)(list+0xaf0)=2;g_driveChar=g_follow=a.mem;
++ auto tick=[&](bool p=false,uint32_t pd=0){pressed=p;pad=pd;now+=16;LockInput(a.mem,a.ctl);};
++ tick();tick(true);ck(LockIsOn());ck(LockRead().target==b.mem);tick(true);ck(LockIsOn());tick();tick(true);ck(!LockIsOn());tick();tick(false,PB_R3);ck(LockIsOn());tick(false,PB_R3|PB_L3);ck(!LockIsOn());tick(false,PB_R3);ck(!LockIsOn());tick();tick(false,PB_R3);ck(LockIsOn());tick();b.ctl[0x20]=1;tick();ck(!LockIsOn());b.ctl[0x20]=0;tick(true);ck(LockIsOn());tick();*(void**)list=c.mem;tick();ck(!LockIsOn());*(void**)list=b.mem;tick(true);ck(LockIsOn());tick();now+=201;ck(!LockIsOn());tick();ck(!LockIsOn());tick(true);ck(LockIsOn());LockReset();ck(!LockIsOn());tick(true);ck(!LockIsOn());tick();tick(true);ck(LockIsOn());focus=false;tick();ck(!LockIsOn());focus=true;tick(true);ck(!LockIsOn());tick();tick(true);ck(LockIsOn());g_scene=true;tick();ck(!LockIsOn());g_scene=false;tick();tick(true);ck(LockIsOn());g_tfBusy=true;tick();ck(!LockIsOn());g_tfBusy=false;tick();g_keyTf=VK_F8;tick(true);ck(!LockIsOn());tick(false,PB_R3);ck(LockIsOn());tick();g_transformed=false;ck(!LockIsOn());tick();g_transformed=true;tick();tick(false,PB_R3);ck(LockIsOn());*(uint64_t*)(b.mem+0x90)=1ull<<63;tick();ck(!LockIsOn());*(uint64_t*)(b.mem+0x90)=0;tick(false,PB_R3);ck(LockIsOn());tick();*(void**)(b.mem+0xb00)=c.ctl;tick();ck(!LockIsOn());*(void**)(b.mem+0xb00)=b.ctl;tick(false,PB_R3);ck(LockIsOn());tick();g_follow=nullptr;ck(!LockIsOn());
++ float matrix[80]={};LockCamera(matrix);ck(g_lockMark.stamp==0);g_follow=a.mem;LockReset();tick();tick(false,PB_R3);ck(LockIsOn());tick();LockCamera(matrix);ck(g_lockMark.stamp==0);ck(LockIsOn());
++ printf("PASS: %u actual lock integration assertions, synthetic actor lists and OS shims\n",n);
++}

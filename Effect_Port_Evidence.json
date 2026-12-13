@@ -1,0 +1,64 @@
+{
+  "archive": "0xaf1960fa.fdata",
+  "sha256": "0d8996b3bf15c032a4f451585e308644b1cb0713814014fbbc76debc40d67b9b",
+  "verified_transform_effects": [
+    {
+      "spawn": 1172,
+      "pack": 1290,
+      "status": "verified_key_pair"
+    },
+    {
+      "spawn": 488,
+      "pack": 75,
+      "status": "verified_key_pair"
+    },
+    {
+      "spawn": 1131,
+      "pack": 1015,
+      "status": "verified_key_pair"
+    },
+    {
+      "spawn": 1083,
+      "pack": 1229,
+      "status": "verified_key_pair"
+    },
+    {
+      "spawn": 1084,
+      "pack": 1229,
+      "status": "verified_key_pair"
+    },
+    {
+      "spawn": 1085,
+      "pack": 1229,
+      "status": "verified_key_pair"
+    },
+    {
+      "spawn": 1088,
+      "pack": 1235,
+      "status": "verified_key_pair"
+    },
+    {
+      "spawn": 1031,
+      "pack": 292,
+      "status": "verified_key_pair"
+    },
+    {
+      "spawn": 1033,
+      "pack": 294,
+      "status": "verified_key_pair"
+    },
+    {
+      "spawn": 1034,
+      "pack": 295,
+      "status": "verified_key_pair"
+    },
+    {
+      "spawn": 1090,
+      "pack": 810,
+      "status": "verified_key_pair"
+    }
+  ],
+  "blocked_effect": 312,
+  "source_prior": "v0.6 and v0.11 source scripts; v0.5.9 impact feel.s/test.py",
+  "notes": "Resource mapping is structural, not visual or runtime validation. Source upstream 1.1.4 has changed emitters and removed 312; tuning is adapted, not byte-exact parity."
+}

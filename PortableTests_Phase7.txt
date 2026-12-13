@@ -1,0 +1,11 @@
+PASS: 780743 queue bounds, deadlines, priority, rollover, cancellation and hit-stop assertions
+PASS: 29 actual effect integration assertions, mock native managers
+PASS: 180123 portable C++ assertions. Native DLL not compiled or run.
+PASS: 101292 portable actor-identity assertions
+PASS: 92350 combat C++ assertions (ledger, thresholds, input guards)
+PASS: 3002964 cooldown C++ assertions (actual move rows, timer boundaries, 32-bit rollover, formatting)
+PASS: 304060 portable lock math, key-edge, range, projection, idle cadence assertions
+PASS: 1003604 roster helper assertions (portable only)
+PASS: 37 actual lock integration assertions, synthetic actor lists and OS shims
+PASS: 752 actual transformation emitter assertions, synthetic actor and request sink
+PASS: 11 transformation effect IDs structurally verified; archive SHA-256 matches

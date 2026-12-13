@@ -1,0 +1,344 @@
+--- a/.gitignore
++++ b/.gitignore
+@@ -22,3 +22,6 @@
+ scan.txt
+ scan_out.txt
+ __pycache__/
++
++# Local migration build output
++/migration_build/
+--- a/src/dllmain.cpp
++++ b/src/dllmain.cpp
+@@ -22,6 +22,7 @@
+ #include <d3d12.h>
+ #include <dxgi1_4.h>
+ 
++#include "project_tuning.h"
+ #include "paths.inc"
+ #define kLogPath   DataPath(kLogName)
+ #define kSpawnPath DataPath("spawn.txt")
+@@ -2654,11 +2655,10 @@
+     }
+ }
+ // With BlowsToKill above 1 a Titan takes one count per blow (a blow strikes on every frame of its window, so the counts are kept per blow, g_blowId); the count of a Titan not hit for 20 s starts again.
+-struct BlowHit { uint8_t* c; LONG blow; int n; DWORD at; }; static BlowHit g_bh[64]; static unsigned g_bhNext = 0;
+-static bool BlowTakes(uint8_t* c, bool* fresh, int* n) {          // true: he has taken as many blows as the ini asks for; *fresh: this is the first frame of this blow for him
+-    const DWORD now = GetTickCount(); BlowHit* b = nullptr; for (BlowHit& e : g_bh) if (e.c == c && (DWORD)(now - e.at) < 20000u) { b = &e; break; }
+-    if (!b) { b = &g_bh[g_bhNext++ & 63u]; b->c = c; b->blow = -1; b->n = 0; }
+-    *fresh = b->blow != g_blowId; if (*fresh) { b->blow = g_blowId; b->n++; } b->at = now; *n = b->n; return b->n >= g_blowsToKill;
++static ts_project::HitRecord g_bh[64];
++static bool BlowTakes(uint8_t* c, bool* fresh, int* n) {
++    const auto result=ts_project::countHit(g_bh,c,static_cast<uint32_t>(g_blowId),GetTickCount());
++    *fresh=result.fresh; *n=result.count; return result.count>=g_blowsToKill;
+ }
+ // Strikes what a blow reaches at this moment; called on every frame of its hit window, so a Titan he runs or swings past is hit too. Returns how many went down.
+ // mode 0: in front of him within reach, or touched by a hand or a foot; 1: the first Titan along the heading; 2: everything around him; 3: a hail of stones, everything in a wedge along the heading; 4: as 1, but thrown (it flies there).
+@@ -2851,7 +2851,7 @@
+     for (int i = 0; i < g_rateN; i++) if (g_rates[i].id == id) return &g_rates[i];
+     if (g_rateN >= 160) g_rateN = 0; RateMem& m = g_rates[g_rateN++]; m = {}; m.id = id; return &m;
+ }
+-static void PaceWrite(uint8_t* slot0, float dt) {
++static void PaceWrite(uint8_t* slot0, float dt, bool idleEligible, int idleBase) {
+     static uint32_t lid = 0; static float lclk = 0.f, lset = 1.f; static int odd = 0;
+     float k = (1.f + (g_pace - 1.f) * g_tempo) * BerserkSpeed(); k = k < 0.02f ? 0.02f : k > 5.f ? 5.f : k; const float want = k;
+     __try {
+@@ -2868,6 +2868,9 @@
+         if (g_rateOn) {
+             const int b = (int)((clk + 0.01f) * 20.f); const uint8_t r = b >= 0 && b < 64 ? RateOf(id)->f[b] : 0; float f = r ? r * 0.01f : g_rateF; if (fabsf(f - 1.f) < 0.07f) f = 1.f; if (f < 0.25f) f = 0.25f;
+             k = want / f; if (k > 7.f) k = 7.f;
++        }
++        if (node && idleEligible && g_drive && g_driveChar && g_pace == 1.f && g_tempo == 1.f && !Berserk() && !g_run.on && !g_want && !g_atkHeld && !g_atkActive && !g_jumping && !g_bUntil) {
++            k = ts_project::idleRate(g_driveType, idleBase, id, *(int*)(node + 4), clk, k, true, g_hpFrac, g_hpOn && g_hpFor == g_driveChar);
+         }
+         *(float*)(slot0 + 0x54) = k; lset = k; g_paceSlot = slot0;
+     } __except (EXCEPTION_EXECUTE_HANDLER) {}
+@@ -3228,7 +3231,7 @@
+         if (qte || pairs || cams) Log("walk control: %d button challenges, %d boss cameras and %d paired animations of the boss fight are off while you drive", qte, cams, pairs); SlowGate(true);
+         // Action 05h is the game's camera jolt at a foot's impact, by distance from the camera. These forms are bosses, so it is strong; for the player the camera stands right beside him and every stride shook the whole picture (players:
+         // "horrible screenshake" running as the Armored or the Female Titan). Off in the walking and running states unless StepShake=1; the Colossus keeps his. Blows and landings keep theirs.
+-        if (!g_stepShake && g_loco->type != 700 && g_loco->type != 770) {
++        if (!g_stepShake) {
+             int jolt = 0;                                   // by clip number (node+4: walk 5350 / 5354 / 5357, run 5370 / 5374 / 5377), which also takes in the twins of these states (CanonId)
+             for (size_t i = 0; i < n; i++) { const int clip = *(const int*)(nodes + i * 0x140 + 4); if (clip == 5350 || clip == 5354 || clip == 5357 || clip == 5370 || clip == 5374 || clip == 5377) jolt += MuteActs(nodes + i * 0x140, 0x05); }
+             if (jolt) Log("walk control: %d footstep camera jolts of this form are off (StepShake=1 keeps them)", jolt);
+@@ -3299,7 +3302,7 @@
+             static uint32_t sid = 0; static float prev = 0.f, cyc = 0.f; static bool mid = false; const bool loop = (walking && id == d->wLoop) || (running && id == d->rLoop) || (col && walking);
+             if (d->wLoop2 && walking) { const float a = id == d->wStart ? 7.1f : 3.9f, b = id == d->wStart ? 14.4f : 1e9f; if (id == sid && ((prev < a && ct >= a) || (prev < b && ct >= b))) { FrameStep(); if (g_stepShake) Shake(FormH() * 0.0060f); } sid = id; prev = ct; }      // the moments his feet touch the ground
+             else if (id != sid) { sid = id; prev = ct; cyc = 0.f; mid = false; }
+-            else if (loop) { bool step = false; if (ct < prev - 0.15f) { cyc = prev; mid = false; step = true; } else if (cyc > 0.3f && !mid && ct > cyc * 0.5f) { mid = true; step = true; } if (step) { FrameStep(); if (g_stepShake || col) Shake(FormH() * (col ? 0.0045f : running ? 0.0050f : 0.0018f)); } prev = ct; }
++            else if (loop) { bool step = false; if (ct < prev - 0.15f) { cyc = prev; mid = false; step = true; } else if (cyc > 0.3f && !mid && ct > cyc * 0.5f) { mid = true; step = true; } if (step) { FrameStep(); if (g_stepShake) Shake(FormH() * (col ? 0.0045f : running ? 0.0050f : 0.0018f)); } prev = ct; }
+         }
+         {   // Nothing may hold him against the keys. In most states the game itself turns him towards the stick (the Attack Titan within a frame or two), but not with a weapon in his hand: the War Hammer Titan then kept his
+             // direction whatever the keys said (NOTES 55). Where no turn comes from the game, he is turned here, quickly but as a movement one can see; and a state the mod does not know ends when the keys are held.
+@@ -3562,7 +3565,7 @@
+             const bool inAir = JumpFrame(cmd - 0x1520 + 0x20, g_driveChar, ctl, dir, wantMove, fdt, !fighting);
+             if (!fighting && !inAir) LocoFrame(cmd - 0x1520 + 0x20, wantMove, g_driveChar, dir, fdt); else g_camRun = 0;
+             if (inAir) moving = false;
+-            PaceWrite(cmd - 0x1520 + 0x20, fdt); HullTick((const float*)(*(uint8_t**)(ctl + 0x2f8) + 0x20), 1200.f);
++            PaceWrite(cmd - 0x1520 + 0x20, fdt, !fighting && !inAir && !wantMove && g_loco && g_stick[0] == 0.f && g_stick[1] == 0.f && g_scene == 0, g_loco ? g_loco->type : 0); HullTick((const float*)(*(uint8_t**)(ctl + 0x2f8) + 0x20), 1200.f);
+             if (fighting) { dir[0] = g_head[0]; dir[1] = g_head[1]; }
+             else if (!moving) Facing(g_driveChar, dir);     // never an empty direction: the game reads (0, 0) as "turn to world north", and every blow and stop snapped him round
+             WriteMove(inp, dir, !moving ? 0.f : run ? 1.0f : 0.5f, moving);      // no stick at all while idle: the forms' own banks start a step on any deflection
+--- a/src/pose.inc
++++ b/src/pose.inc
+@@ -22,7 +22,7 @@
+ static const int kPMax = 800; static int g_pn = 0;           // the body has 107 bones, then come helpers for joints and cloth and the face: 494 in all (model+FA0h -> motion file, count at +0Ah)
+ static bool g_pFace = false;                                 // the face of these models: 404 jaw joint (chin, teeth, tongue hang on it), 325 the lips, of which kLowLip belong to the lower one
+ static volatile LONG g_armMode = 0, g_armSide = 1, g_armHide = 1, g_armFrames = 0, g_armFaults = 0; static volatile double g_armT0 = 0.0; static uint8_t* volatile g_armChar = nullptr;        // script "arm <mode>", "bitehand 0|1", "bitehide 0|1"
+-static volatile float g_mouth[3] = { 0.f, -4.9f, 8.6f }, g_armLen[4] = { 0.42f, 0.62f, 2.6f, 0.45f }, g_armFix = -1.f, g_armAt[3] = {};       // mouth from the head joint (cm: side, up, ahead); seconds: rise, bite, end of the hold, way back; script "armfix <0..1>" holds the pose still
++static volatile float g_mouth[3] = { 0.f, -4.9f, 8.6f }, g_armLen[4] = { 0.48f, 0.62f, 2.6f, 0.45f }, g_armFix = -1.f, g_armAt[3] = {};       // mouth from the head joint (cm: side, up, ahead); seconds: rise, bite, end of the hold, way back; script "armfix <0..1>" holds the pose still
+ // The player is drawn from model+580h (the copy with physics): +28h / +30h / +38h are three world poses in turn, +90h says which one is being made (FUN_140183160). All of them are led.
+ static int PoseOf(uint8_t* ch, PBone** bind, PBone** w) {
+     uint8_t* ctl = *(uint8_t**)(ch + 0xb00); if (!ctl) return 0; uint8_t* vis = *(uint8_t**)(ctl + 0x308); if (!vis) return 0; uint8_t* inst = *(uint8_t**)(vis + 0x40); if (!inst) return 0; uint8_t* m = *(uint8_t**)(inst + 0x130); if (!m) return 0;
+@@ -39,7 +39,7 @@
+ static void ArmOne(PBone* bind, PBone* w, int slot) {        // once per frame, after the game has posed the body
+     static PQ marks[4] = {}; static PBone* mws[4] = {}; PQ& mark = marks[slot]; PBone*& mw = mws[slot]; const int side = g_armSide ? 1 : 0, S = 19 + (side ? 0 : 1), E = S + 2, H = S + 4; if (mw == w && !memcmp(&mark, &w[E].q, sizeof(mark))) return;      // this is still my own pose: the game has not made a new one yet
+     const float t = g_armFix >= 0.f ? 0.f : (float)(VfxNow() - g_armT0); float k = g_armFix >= 0.f ? (float)g_armFix : PSmooth(t / g_armLen[0]), jerk = 0.f; if (g_armFix < 0.f && t > g_armLen[2]) k = 1.f - PSmooth((t - g_armLen[2]) / g_armLen[3]);
+-    if (g_armFix < 0.f && t > g_armLen[2] + g_armLen[3]) { g_armMode = 0; return; } if (g_armFix < 0.f && t > g_armLen[1] - 0.05f) { const float u = t - g_armLen[1] + 0.05f; jerk = u < 0.5f ? expf(-u * 7.f) * sinf(u * 26.f) : 0.f; }
++    if (g_armFix < 0.f && t > g_armLen[2] + g_armLen[3]) { g_armMode = 0; return; } if (g_armFix < 0.f && t > g_armLen[1] - 0.04f) { jerk = ts_project::recoil(t - g_armLen[1] + 0.04f); }
+     if (k <= 0.001f) return;
+     for (int i : { 1, 7, 8, 19, 20, S, E, H }) { const PQ q = w[i].q; const PV v = w[i].t; const float len = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w; if (!(len > 0.8f && len < 1.25f && fabsf(v.x) < 1e7f && fabsf(v.y) < 1e7f && fabsf(v.z) < 1e7f)) return; }      // a half-made pose: leave it alone (a not-a-number written into the skeleton could stall the game)
+     static PBone o[kPMax]; memcpy(o, w, sizeof(PBone) * g_pn);
+@@ -49,7 +49,7 @@
+     for (int i = 0; i < g_pn; i++) if (PUnder(bind, i, 7)) { w[i].q = PMul(hd, o[i].q); w[i].t = o[7].t + PRot(hd, o[i].t - o[7].t); }
+     const PQ dh = w[8].q; const PV face = PRot(dh, PV{ 0.951f, -0.308f, 0.f }), crown = PRot(dh, PV{ -0.308f, -0.951f, 0.f }), cheek = PRot(dh, PV{ 0.f, 0.f, sgn }), mouth = w[8].t + cheek * g_mouth[0] + crown * g_mouth[1] + face * g_mouth[2];      // axes of the head bone, measured while he stood still
+     if (g_pFace) {                                            // the mouth opens on the way up and closes on the hand
+-        const float open = g_armFix >= 0.f ? 10.f * k : t < g_armLen[1] ? 17.f * PSmooth((t - 0.12f) / (g_armLen[1] - 0.22f)) : (17.f - 9.f * PSmooth((t - g_armLen[1]) / 0.07f)) * k; const PQ jaw = PAxis(PRot(dh, PV{ 0, 0, 1 }), open); const PV at = w[404].t;
++        const float open = g_armFix >= 0.f ? 10.f * k : t < g_armLen[1] ? 17.f * PSmooth((t - 0.12f) / (g_armLen[1] - 0.22f)) : (17.f - 9.f * PSmooth((t - g_armLen[1]) / 0.115f)) * k; const PQ jaw = PAxis(PRot(dh, PV{ 0, 0, 1 }), open); const PV at = w[404].t;
+         for (int i = 404; i < g_pn; i++) { const bool lip = (i >= 415 && i <= 419) || (i >= 426 && i <= 434) || i == 448; if (!lip && !PUnder(bind, i, 404)) continue; const float q = lip ? 0.8f : 1.f; const PQ j = q < 1.f ? PSlerp({ 0, 0, 0, 1 }, jaw, q) : jaw; w[i].q = PMul(j, w[i].q); w[i].t = at + PRot(j, w[i].t - at); }
+     }
+     // the hand lies across the mouth: fingers point past it to the other side and up, the thumb side is at the teeth
+--- a/src/scene.inc
++++ b/src/scene.inc
+@@ -2,13 +2,27 @@
+ // 4: it turns on behind him into the normal camera. The camera block is written whole (view, its copy, view*projection); the game's own block is kept aside, so steering and the normal camera never see any of this.
+ struct ScenePath { int type; float a0, a1, d0, d1, e0, e1, l0, l1, secs; };      // angle from his face in degrees, distance / eye height / look-at height in heights of the form, length
+ static const ScenePath kScene[] = {
+-    { 0,   30.f, -14.f, 1.95f, 1.55f, 0.08f, 0.34f, 0.50f, 0.80f, 3.0f },            // anybody else, Eren
+-    { 710, 38.f,  18.f, 1.75f, 1.40f, 0.06f, 0.16f, 0.45f, 0.72f, 2.7f },            // Armored: low and heavy
+-    { 700, 16.f, -10.f, 3.35f, 2.45f, 0.06f, 0.10f, 0.66f, 0.76f, 6.8f },            // Colossus: far enough away for the whole explosion, slowly
+-    { 720, -42.f, -8.f, 1.90f, 1.50f, 0.28f, 0.62f, 0.55f, 0.82f, 2.8f },            // Female
+-    { 730, 55.f,  16.f, 2.05f, 1.65f, 0.08f, 0.42f, 0.50f, 0.78f, 3.0f },            // Beast
+-    { 750, 32.f, -22.f, 2.50f, 2.00f, 0.15f, 0.50f, 0.45f, 0.70f, 2.2f }, { 790, -35.f, 20.f, 2.50f, 2.00f, 0.15f, 0.45f, 0.45f, 0.70f, 2.2f },      // Ymir, Jaw: small and quick
+-    { 760, 62.f,  30.f, 2.60f, 2.20f, 0.20f, 0.50f, 0.40f, 0.60f, 2.4f }, { 780, -28.f, 6.f, 2.00f, 1.50f, 0.14f, 0.58f, 0.50f, 0.82f, 3.1f },       // Cart, War Hammer
++    { 0, 30.000000f, -14.000000f, 1.950000f, 1.550000f, 0.080000f, 0.340000f, 0.500000f, 0.800000f, 3.000000f }, // original fallback
++    { 741, 42.000000f, -14.000000f, 2.220000f, 1.780000f, 0.130000f, 0.390000f, 0.510000f, 0.830000f, 3.000000f }, // Eren - rising heroic sweep
++    { 710, 36.000000f, 12.000000f, 2.060000f, 1.680000f, 0.090000f, 0.250000f, 0.480000f, 0.750000f, 2.700000f }, // Reiner - low armored portrait
++    { 700, 16.000000f, -10.000000f, 3.760000f, 2.900000f, 0.110000f, 0.130000f, 0.680000f, 0.790000f, 6.800000f }, // Bertholdt - monumental wide reveal
++    { 720, -44.000000f, -6.000000f, 2.140000f, 1.680000f, 0.310000f, 0.650000f, 0.570000f, 0.840000f, 2.800000f }, // Annie - elevated reverse sweep
++    { 730, 55.000000f, 12.000000f, 2.380000f, 1.950000f, 0.120000f, 0.460000f, 0.520000f, 0.820000f, 3.000000f }, // Zeke - broad rising silhouette
++    { 750, 35.000000f, -24.000000f, 2.690000f, 2.300000f, 0.170000f, 0.480000f, 0.450000f, 0.720000f, 2.200000f }, // Ymir - fast low-profile arc
++    { 760, 60.000000f, 28.000000f, 2.930000f, 2.560000f, 0.210000f, 0.480000f, 0.410000f, 0.620000f, 2.400000f }, // Pieck - wide ground-level tracking
++    { 780, -32.000000f, 10.000000f, 2.330000f, 1.850000f, 0.170000f, 0.590000f, 0.520000f, 0.810000f, 3.100000f }, // War Hammer - ascending side profile
++    { 790, -38.000000f, 24.000000f, 2.750000f, 2.340000f, 0.160000f, 0.460000f, 0.470000f, 0.740000f, 2.200000f }, // Galliard - reverse low-profile arc
++    { 894, -30.000000f, 8.000000f, 2.300000f, 1.900000f, 0.150000f, 0.350000f, 0.520000f, 0.790000f, 3.000000f }, // Grisha - restrained opposite-side rise
++    { 895, 49.000000f, 15.000000f, 2.270000f, 1.840000f, 0.190000f, 0.430000f, 0.540000f, 0.820000f, 3.000000f }, // Kruger - high three-quarter reveal
++    { 893, -48.000000f, -12.000000f, 2.480000f, 2.020000f, 0.180000f, 0.400000f, 0.510000f, 0.790000f, 3.000000f }, // Ksaver - broad side silhouette
++    { 890, -34.000000f, -12.000000f, 2.130000f, 1.760000f, 0.110000f, 0.290000f, 0.490000f, 0.770000f, 3.000000f }, // Armored predecessor - reverse armor portrait
++    { 891, 34.000000f, -4.000000f, 2.400000f, 1.950000f, 0.190000f, 0.550000f, 0.520000f, 0.800000f, 3.000000f }, // War Hammer predecessor - reverse ascending arc
++    { 770, -19.000000f, 9.000000f, 3.750000f, 2.930000f, 0.120000f, 0.160000f, 0.680000f, 0.780000f, 3.000000f }, // Armin - wide reverse Colossal reveal
++    { 775, 9.000000f, -5.000000f, 3.550000f, 3.780000f, 0.100000f, 0.130000f, 0.670000f, 0.780000f, 3.000000f }, // Eren Colossal - restrained monumental pullback
++    { 761, -57.000000f, -24.000000f, 2.980000f, 2.600000f, 0.230000f, 0.480000f, 0.410000f, 0.630000f, 3.000000f }, // Cart 761 - reverse ground-level sweep
++    { 762, 48.000000f, 12.000000f, 2.890000f, 2.530000f, 0.200000f, 0.460000f, 0.400000f, 0.620000f, 3.000000f }, // Cart 762 - centered wide reveal
++    { 763, -48.000000f, -12.000000f, 2.960000f, 2.570000f, 0.220000f, 0.480000f, 0.420000f, 0.640000f, 3.000000f }, // Cart 763 - opposite centered sweep
++    { 764, 62.000000f, 22.000000f, 3.030000f, 2.640000f, 0.220000f, 0.510000f, 0.420000f, 0.650000f, 3.000000f }, // Cart 764 - long three-quarter sweep
+ };
+ static volatile LONG g_scene = 0, g_sceneOn = 1; static uint8_t* volatile g_sceneOf = nullptr; static volatile float g_sceneH = 1500.f; static const ScenePath* g_scenePath = kScene; static double g_sceneT = 0.0; static float g_sceneAt[3] = {}, g_sceneF[2] = { 0.f, 1.f }, g_sceneLast[4] = {};
+ static volatile float g_sceneTurn = 0.f; static float g_sceneEye[3] = {}, g_sceneGnd = 0.f, g_sceneLift = 0.f; static volatile LONG g_sceneGndOk = 0;      // the ground below the camera, measured on the game's thread (SceneTick)
+@@ -30,7 +44,7 @@
+     for (int i = 0; i < 4; i++) for (int j = 0; j < 4; j++) M[i * 4 + j] = v[i * 4] * P[j] + v[i * 4 + 1] * P[4 + j] + v[i * 4 + 2] * P[8 + j] + v[i * 4 + 3] * P[12 + j];
+     memcpy(out, eye, 12); memcpy(out + 4, at, 12);
+ }
+-static float SceneEase(float x) { x = (std::max)(0.f, (std::min)(1.f, x)); return x * x * (3.f - 2.f * x); }
++static float SceneEase(float x) { return ts_project::ease(x); }
+ static void ScenePlace(float ang, float dist, float eh, float lh, float* eye, float* at) {     // polar, round g_sceneAt, 0 degrees = in front of his face
+     const float a = ang * 0.0174533f, c = cosf(a), s = sinf(a), x = g_sceneF[0] * c + g_sceneF[1] * s, z = g_sceneF[1] * c - g_sceneF[0] * s;
+     eye[0] = g_sceneAt[0] + x * dist; eye[1] = g_sceneAt[1] + eh; eye[2] = g_sceneAt[2] + z * dist; at[0] = g_sceneAt[0]; at[1] = g_sceneAt[1] + lh; at[2] = g_sceneAt[2];
+@@ -41,11 +55,11 @@
+         const float t = (float)(SceneNow() - g_sceneT), H = g_sceneH; const ScenePath& p = *g_scenePath; float eye[3], at[3], b[0x140 / 4]; if (t > 14.f) { g_scene = 0; return; } memcpy(b, game, sizeof(b));
+         const float fl = sqrtf((b[4] - b[0]) * (b[4] - b[0]) + (b[5] - b[1]) * (b[5] - b[1]) + (b[6] - b[2]) * (b[6] - b[2])); if (!(fl > 1.f && fl < 100000.f)) return;
+         if (st == 1) {                                                // the Scout, from in front and a little to the side; slowly closer
+-            SceneTake(g_sceneOf); const float k = SceneEase(t / 1.0f); ScenePlace(33.f - 9.f * k, 205.f - 75.f * k, 158.f - 4.f * k, 149.f + 6.f * k, eye, at); SceneCam(b, eye, at); memcpy(out, b, sizeof(b)); return;
++            SceneTake(g_sceneOf); const float k = SceneEase(t / 1.0f); ScenePlace(33.f - 9.f * k, 205.f - 82.f * k, 158.f - 2.f * k, 149.f + 9.f * k, eye, at); SceneCam(b, eye, at); memcpy(out, b, sizeof(b)); return;
+         }
+         const uint8_t* e = g_follow; float ang, dist, eh, lh;
+         if (st == 2) {                                               // the human in the middle of the light, seen from the grass, against the sky; the shaking grows with the light
+-            SceneTake(g_sceneOf); const float k = (std::min)(1.f, t / 1.8f), ph = (float)fmod(SceneNow(), 1000.0), sh = 1.f + 5.f * k * k; ScenePlace(p.a0 + g_sceneTurn - 7.f * k, 900.f + 130.f * k, 42.f, 168.f, eye, at); eye[0] += sh * sinf(ph * 47.f + 1.3f); eye[1] += sh * sinf(ph * 61.f); at[1] += sh * 1.4f * sinf(ph * 59.f);
++            SceneTake(g_sceneOf); const float k = SceneEase(t / 1.8f), ph = (float)fmod(SceneNow(), 1000.0), sh = g_shakeOn && GameShakes() ? ts_project::flash(t / 1.8f) : 0.f; ScenePlace(p.a0 + g_sceneTurn - 7.f * k, 900.f + 130.f * k, 42.f, 168.f, eye, at); eye[0] += sh * sinf(ph * 47.f + 1.3f); eye[1] += sh * sinf(ph * 61.f); at[1] += sh * 1.4f * sinf(ph * 59.f);
+             memcpy(g_sceneEye, eye, 12); if (g_sceneGndOk) eye[1] = (std::max)(eye[1], (std::min)(g_sceneGnd + 40.f, g_sceneAt[1] + 320.f)); SceneCam(b, eye, at); memcpy(out, b, sizeof(b)); return;
+         }
+         else {
+--- a/Build_Project.bat
++++ b/Build_Project.bat
+@@ -0,0 +1,21 @@
++@echo off
++setlocal
++cd /d "%~dp0"
++call "%~dp0vcvars.cmd"
++if errorlevel 1 goto fail
++where cl >nul 2>nul
++if errorlevel 1 goto fail
++if not exist "migration_build" mkdir "migration_build"
++if exist "migration_build\TitanShift.dll" del /q "migration_build\TitanShift.dll"
++rc /nologo /fo migration_build\version.res src\version.rc
++if errorlevel 1 goto fail
++cl /nologo /EHsc /O2 /MT /LD /W3 /DTITAN_RELEASE /Fe:migration_build\TitanShift.dll src\dllmain.cpp migration_build\version.res /Fo:migration_build\ /link user32.lib gdi32.lib psapi.lib
++if errorlevel 1 goto fail
++if not exist "migration_build\TitanShift.dll" goto fail
++echo Compilation completed. This development DLL is NOT feature-complete; do not install it over v0.16/v0.17.
++pause
++exit /b 0
++:fail
++echo Build failed. No game files were changed. Visual Studio 2022 Desktop development with C++ is required.
++pause
++exit /b 1
+--- a/PROJECT_MIGRATION.md
++++ b/PROJECT_MIGRATION.md
+@@ -0,0 +1,33 @@
++# Titan Shift — source migration milestone 1 (development only)
++
++Upstream: vantastepping/titan-shift, commit 9a3a287e9a06e8e66da6ffcd148c32b3102389b1 (1.1.4), MIT. Original license preserved. This is a private development working copy; no game assets or compiled DLLs added. It is not a release or an upgrade to install over the current patched build. Do not overwrite the user's existing dinput8.dll, TitanShift.dll, graphics/physics mod, settings, or v0.17 loader-free idle assets.
++
++## Source changes implemented
++
++| Area | Migration status |
++|---|---|
++| Damage ledger | Ported: match live enemy before allocating; prefer empty/expired slots, then oldest record; explicit first-hit freshness even at serial rollover. Original upstream count-per-blow behavior otherwise retained. |
++| Running camera shake | Ported: removed Colossal exceptions in both existing step-shake suppression routes; respects StepShake=0. No new game hooks. |
++| Individual cinematics | Ported: 20 explicit form profiles, original fallback and reveal durations retained; quintic easing; bounded flash shake respects master and game options. |
++| Hand bite | Ported: 480ms raise, 115ms jaw close, compact recoil pulse and tighter opening shot. Original contact timing and skeletal hook unchanged. |
++| Adaptive idle cadence | Partial port: 20 profiles, loop cadence and health-dependent fatigue. Exact native standing state and clip 5000, no action, movement, jump, cutscene or custom tempo. Lock-specific cadence pending lock-on port. |
++| Upstream 1.1.4 changes | Retained; especially omission of flash effect 312, which upstream associates with freezes. |
++
++## Not migrated yet
++
++The source is 1.1.4, not the exact 1.1.3 executable used by the earlier binary patches. Do not transplant DLL-relative offsets. Still need source-level ports of cooldown/HUD, lock-on input, camera following and reticle, directional combat and precision weighting, pacing/hit-timing/health/VFX improvements from earlier custom versions, contextual Titan idle posture selection, and compatibility regression. v0.17's asset installer is separate and is not bundled into this source package. No Falco development resumed. The author's development-only listener fix remains disabled in release; it needs gameplay validation before enabling it. Existing story mission, looping audio and transform issues remain open.
++
++## Useful source discoveries
++
++- `dllmain.cpp` HUD section identifies action HUD `+0x20` aiming object, `+0x68` lock-on widget, `+0xA0/+0xA8` reticles. These are addresses relative to the documented objects, not a proven marker activation API. HudSweep/HudList include safeguards from an earlier hidden-widget memory leak. Do not simply force widget visibility.
++- `ListenerHook`, `InstallEars` and `FollowView` show the author's existing development-only attempt to relocate the audio listener away from Titan footsteps. Known issues also describe the Armored looping sound and story AI/QTE problems.
++- `pose.inc` provides a procedural human hand-bite pose mechanism; its runtime checks are human-specific. The rig capture supports Titan pose research but does not itself validate a runtime skeletal hook. `scene.inc` is the transformation camera path. `attacks.inc`, `hits.inc`, `loco.inc` define forms' native states and strike timing.
++- `variants.inc` excludes Falco from release. Keep this unchanged.
++
++## Validation and build
++
++`test/project_tuning_test.cpp` is a standalone portable test of the actual helper functions called by the migrated source. Build on a C++14 compiler, e.g. `g++ -std=c++14 -O2 -Wall -Wextra -Werror -fsanitize=undefined test/project_tuning_test.cpp -o tuning_test` then run it. The 180,123 checks passed on Linux. This is not a full DLL build and does not test native hooks or runtime gameplay. Windows/MSVC and the Windows SDK are unavailable in this environment.
++
++`Build_Project.bat` is an optional local compile-only helper for Windows with Visual Studio 2022 Desktop development with C++. It outputs `migration_build\TitanShift.dll` in this source folder, not the game directory. It uses the upstream release compiler options, resource file and existing `vcvars.cmd`. It has not been executed on Windows. Do not install that DLL until parity and gameplay tests are complete. No PowerShell required by this helper.
++
++For the eventual release: retain the compatibility loader currently in use, replace only the active Titan Shift library after a verified build, preserve the existing ini and idle asset backups, include exact rollback, and test the same mission with original and candidate. Never install two copies of Titan Shift at once. Test lock acquisition and loss, Scout restoration, health and cooldowns, all form/weapon bindings, attack windows, audio, mission switches, and v0.17 animation loading. All offline tests should be rerun against the completed source build. Single player only.
+--- a/PortableTests.txt
++++ b/PortableTests.txt
+@@ -0,0 +1 @@
++PASS: 180123 portable C++ assertions. Native DLL not compiled or run.
+--- a/src/project_tuning.h
++++ b/src/project_tuning.h
+@@ -0,0 +1,64 @@
++#pragma once
++#include <cstdint>
++#include <cmath>
++namespace ts_project {
++inline float unit(float x) { return !(x > 0.f) ? 0.f : x >= 1.f ? 1.f : x; }
++inline float ease(float x) { const double t=unit(x); return static_cast<float>(t*t*t*(t*(t*6.-15.)+10.)); }
++inline float flash(float x) { x=unit(x); const float e=4.f*x*(1.f-x); return 3.2f*e*e; }
++inline float recoil(float elapsed) { const float t=unit(elapsed/.36f), u=1.f-t; return 44.f*t*t*u*u*u*(1.f-2.f*t); }
++// Match a live record first, otherwise take an empty/expired record or the oldest active record.
++// Unsigned tick subtraction handles GetTickCount wrap. Explicit new-record freshness avoids the -1 serial sentinel.
++struct HitRecord { const void* owner=nullptr; std::uint32_t serial=0, at=0; int count=0; };
++struct HitResult { bool fresh; int count; };
++inline HitResult countHit(HitRecord (&records)[64], const void* owner, std::uint32_t serial, std::uint32_t now) {
++    if (!owner) return {false,0};
++    HitRecord *match=nullptr,*vacant=nullptr,*oldest=&records[0];
++    for(auto& r:records) {
++        const std::uint32_t age=now-r.at;
++        if(r.owner==owner && age<20000u) {match=&r;break;}
++        if((!r.owner || age>=20000u) && !vacant) vacant=&r;
++        if(age>now-oldest->at) oldest=&r;
++    }
++    if(!match) { auto* r=vacant?vacant:oldest; *r={owner,serial,now,1}; return {true,1}; }
++    const bool fresh=match->serial!=serial;
++    if(fresh) {match->serial=serial; if(match->count<1000000) ++match->count;}
++    match->at=now; return {fresh,match->count};
++}
++struct IdleProfile {int form; int base; std::uint32_t state; float rate, seconds, amplitude;};
++static constexpr IdleProfile idles[]={
++    {741,741,1409222375u,0.940000f,3.683333333f,0.045000f},
++    {710,710,2468472123u,0.860000f,6.366666667f,0.045000f},
++    {700,700,3785086592u,0.820000f,28.016666667f,0.055000f},
++    {720,720,420000u,0.980000f,5.800000000f,0.035000f},
++    {730,730,430000u,0.880000f,5.100000000f,0.055000f},
++    {750,750,450000u,0.970000f,3.033333333f,0.035000f},
++    {760,760,460000u,0.940000f,3.433333333f,0.040000f},
++    {780,780,4164767114u,0.920000f,4.516666667f,0.045000f},
++    {790,790,480000u,0.960000f,3.033333333f,0.035000f},
++    {894,741,1409222375u,0.930000f,3.683333333f,0.045000f},
++    {895,741,1409222375u,0.950000f,3.683333333f,0.045000f},
++    {893,741,1409222375u,0.890000f,3.683333333f,0.045000f},
++    {890,710,2468472123u,0.850000f,6.366666667f,0.045000f},
++    {891,780,4164767114u,0.910000f,4.516666667f,0.045000f},
++    {770,700,3785086592u,0.840000f,28.016666667f,0.055000f},
++    {775,700,3785086592u,0.830000f,28.016666667f,0.055000f},
++    {761,760,460000u,0.940000f,3.433333333f,0.040000f},
++    {762,760,460000u,0.940000f,3.433333333f,0.040000f},
++    {763,760,460000u,0.940000f,3.433333333f,0.040000f},
++    {764,760,460000u,0.940000f,3.433333333f,0.040000f},
++};
++inline float idleRate(int form,int base,std::uint32_t state,int clip,float time,float speed,bool eligible,float hp,bool hpValid) {
++    if(!eligible || clip!=5000 || !(speed>=.25f && speed<=2.5f)) return speed;
++    for(const auto& p:idles) if(p.form==form && p.base==base && p.state==state) {
++        float rate=speed*p.rate;
++        if(!(time>=0.f && time<=600.f)) return rate;
++        float phase=std::fmod(time,p.seconds)/p.seconds*2.f;
++        float a=p.amplitude; if(phase>=1.f){phase-=1.f;a=-a;}
++        const float q=phase*(1.f-phase);
++        if(hpValid && hp>=0.f && hp<.4f) a-=(.4f-hp)*.30f;
++        rate*=1.f+a*16.f*q*q;
++        return rate>2.5f?2.5f:rate;
++    }
++    return speed;
++}
++}
+--- a/test/project_tuning_test.cpp
++++ b/test/project_tuning_test.cpp
+@@ -0,0 +1,40 @@
++#include "../src/project_tuning.h"
++#include <cassert>
++#include <cstdio>
++#include <limits>
++#include <set>
++int main() {
++    using namespace ts_project;
++    unsigned checks=0;
++    auto ck=[&](bool ok){assert(ok); ++checks;};
++    float prev=0.f;
++    for(int i=0;i<=10000;i++) {
++        const float t=i/10000.f, e=ease(t), f=flash(t), r=recoil(t*.36f);
++        ck(std::isfinite(e)&&e>=0&&e<=1); ck(e>=prev); prev=e;
++        ck(std::isfinite(f)&&f>=0&&f<=3.20001f); ck(std::isfinite(r)&&std::abs(r)<1.f);
++    }
++    ck(ease(-1)==0&&ease(2)==1);ck(flash(0)==0&&flash(1)==0);ck(recoil(0)==0&&recoil(.36f)==0);
++    HitRecord records[64]{}; int actor[66]{};
++    auto hit=[&](int a,std::uint32_t s,std::uint32_t t){return countHit(records,&actor[a],s,t);};
++    auto h=hit(0,0xffffffffu,100); ck(h.fresh&&h.count==1); h=hit(0,0xffffffffu,101);ck(!h.fresh&&h.count==1);
++    h=hit(0,0,102);ck(h.fresh&&h.count==2);
++    for(int i=1;i<64;i++){h=hit(i,10,102+i);ck(h.fresh&&h.count==1);}
++    h=hit(0,1,200);ck(h.fresh&&h.count==3);h=hit(64,10,201);ck(h.fresh&&h.count==1);
++    h=hit(0,1,202);ck(!h.fresh&&h.count==3);h=hit(1,11,203);ck(h.fresh&&h.count==1);
++    h=hit(0,2,20203);ck(h.fresh&&h.count==1);
++    HitRecord wrap[64]{};h=countHit(wrap,&actor[0],99,0xfffffff0u);ck(h.fresh&&h.count==1);h=countHit(wrap,&actor[0],100,10);ck(h.fresh&&h.count==2);
++    h=countHit(wrap,nullptr,0,10);ck(!h.fresh&&h.count==0);
++    std::set<int> forms;
++    for(const auto& p:idles) {
++        ck(forms.insert(p.form).second);ck(std::abs(idleRate(p.form,p.base,p.state,5000,0,1,true,1,true)-p.rate)<1e-6f);
++        for(int i=0;i<1000;i++) {float t=p.seconds*i/1000.f;
++            const float a=idleRate(p.form,p.base,p.state,5000,t,1,true,1,true), b=idleRate(p.form,p.base,p.state,5000,t,1,true,.1f,true);
++            ck(std::isfinite(a)&&a>0.5f&&a<1.1f);ck(b<=a+1e-6f&&b>0.5f);
++            ck(idleRate(p.form,p.base,p.state,5050,t,1,true,1,true)==1);ck(idleRate(p.form,p.base,p.state,5000,t,1,false,1,true)==1);
++            ck(idleRate(p.form,p.base,p.state+1,5000,t,1,true,1,true)==1);ck(idleRate(p.form,-1,p.state,5000,t,1,true,1,true)==1);
++            ck(idleRate(p.form,p.base,p.state,5000,t,1,true,.1f,false)==a);
++        }
++    }
++    ck(forms.size()==20);ck(idleRate(-1,0,0,5000,1,1,true,1,true)==1);
++    std::printf("PASS: %u portable C++ assertions. Native DLL not compiled or run.\n",checks);
++}

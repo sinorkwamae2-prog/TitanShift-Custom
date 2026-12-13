@@ -1,0 +1,154 @@
+--- a/src/dllmain.cpp
++++ b/src/dllmain.cpp
+@@ -27,6 +27,7 @@
+ #include "project_actor_identity.h"
+ #include "project_combat.h"
+ #include "project_stamina.h"
++#include "project_traits.h"
+ #include "project_cooldown.h"
+ #include "project_lock.h"
+ static const ts_roster::Candidate* PureExperiment(int type) {
+@@ -380,6 +381,10 @@
+ // Titan health (NOTES 61). The driven Titan's own gauge (ctl+0x360: entries of 0x2c bytes at +0x1cc0, current at +0, maximum at +4, kind byte at +0x28; kind 0 = health) really falls when Titans hit him. It used to be
+ // filled up every frame. Now what the game took off is divided by g_hpArmor, he heals slowly when nobody has hit him for 6 s, and at 3 % the form gives out: g_hpRevertReq makes the worker change him back
+ // (the body falls and lies there, corpse.inc), so the game never gets to kill him. Game thread, every update of the driven Titan; false: no gauge found, the old refill applies.
++// Traits are used only by the owned player Titan's existing health path.
++static volatile LONG g_combatEpoch = 0; // bumped before drive publication; game update alone edits records
++static bool g_traitsEnabled=false;
++static ts_traits::Runtime g_traits;
+ static bool HealthTick(uint8_t* ch, uint8_t* ctl) {
+     uint8_t* g = *(uint8_t**)(ctl + 0x360); if (!g || !(*(uint32_t*)(ctl + 0x1f4) & 0x800)) return false;
+     float* cur = nullptr; float* mx = nullptr; for (int i = 0; i < 10; i++) if (*(g + 0x1ce8 + i * 0x2c) == 0) { cur = (float*)(g + 0x1cc0 + i * 0x2c); mx = (float*)(g + 0x1cc4 + i * 0x2c); break; }
+@@ -387,11 +392,19 @@
+     const DWORD now = GetTickCount(); const float full = *mx;
+     if (ch != g_hpFor) { g_hpFor = ch; g_hpPrev = *cur = full; g_hpTickAt = now; g_hpHitAt = 0; g_hpFrac = 1.f; g_hpRevertReq = 0; g_hpSpent = false; Log("hp: the Titan starts with %.0f (the game's own gauge), toughness %.1f, healing %.1f %% a second", full, g_hpArmor, g_hpRegen * 100.f); }
+     float v = *cur; const float dt = (std::min)(0.25f, (now - g_hpTickAt) * 0.001f); g_hpTickAt = now;
++    float traitArmor=1.f, traitRegen=1.f;
++    if(g_traitsEnabled){
++        const int actual=*(uint16_t*)(ch+0x44);
++        g_traits.bind((uintptr_t)ch,(uint32_t)g_combatEpoch,actual);
++        if(NativeGroup(actual)!=101 && !PureExperiment(actual)){
++            traitArmor=g_traits.armor(GetTickCount64());traitRegen=ts_traits::profile(actual).regen;
++        } else g_traits=ts_traits::Runtime{};
++    }
+     if (v < g_hpPrev - 0.01f) {
+-        const float d = g_hpPrev - v, eff = d / (std::max)(0.1f, g_hpArmor * BerserkTough()); v = g_hpPrev - eff; g_hpHitAt = now | 1u; g_hpLogSum += d;
++        const float d = g_hpPrev - v, eff = d / (std::max)(0.1f, g_hpArmor * BerserkTough() * traitArmor); v = g_hpPrev - eff; g_hpHitAt = now | 1u; g_hpLogSum += d;
+         if (now - g_hpLogAt > 400) { Log("hp: the game took %.0f off, counted %.0f: %.0f of %.0f left", g_hpLogSum, g_hpLogSum / (std::max)(0.1f, g_hpArmor), v, full); g_hpLogAt = now; g_hpLogSum = 0.f; }
+     }
+-    else if (g_hpRegen > 0.f && now - g_hpHitAt > 6000 && v < full) v = (std::min)(full, v + full * g_hpRegen * dt);
++    else if (g_hpRegen > 0.f && now - g_hpHitAt > 6000 && v < full) v = (std::min)(full, v + full * g_hpRegen * traitRegen * dt);
+     if (v <= full * 0.03f) { v = full * 0.03f; if (!g_hpSpent) { g_hpSpent = true; g_hpRevertReq = 1; Log("hp: the Titan has no strength left, the form gives out"); } }
+     *cur = v; g_hpPrev = v; g_hpFrac = v / full; return true;
+ }
+@@ -2756,7 +2769,6 @@
+ }
+ 
+ // What was thrown needs its time to get there: the Titan it is meant for goes down when it arrives.
+-static volatile LONG g_combatEpoch = 0; // bumped before drive publication; game update alone edits records
+ struct Fly { uint8_t* c; DWORD at; uint16_t type; float d; uint32_t epoch; }; static Fly g_fly[32] = {}; static int g_flyN = 0;
+ static bool FlyAdd(uint8_t* c, float d) { for (int i = 0; i < g_flyN; ) { if (g_fly[i].epoch != (uint32_t)g_combatEpoch) g_fly[i] = g_fly[--g_flyN]; else ++i; } for (int i = 0; i < g_flyN; i++) if (g_fly[i].c == c && g_fly[i].epoch == (uint32_t)g_combatEpoch) return false; if (g_flyN >= 32) return false; g_fly[g_flyN++] = { c, GetTickCount() + (DWORD)(std::min)(2000.f, d / 14.f), *(uint16_t*)(c + 0x44), d, (uint32_t)g_combatEpoch }; return true; }      // 140 m/s
+ static void FlyTick(uint8_t* me) {
+@@ -3088,9 +3100,16 @@
+     }
+     if (pure) g_askStart = -1.f; // keep native clip start
+     if (first) { BarsOn(true); g_barsOn = 1; } else if (g_barsOn) { g_barsOn = 0; BarsOn(false); }
++    bool traitNewState=false;
++    if(g_traitsEnabled&&!pure){__try{uint8_t* old=*(uint8_t**)slot0;traitNewState=old&&*(uint32_t*)old!=id;}__except(EXCEPTION_EXECUTE_HANDLER){traitNewState=false;}}
+     if (pure) { *(uint64_t*)(slot0 + 0x98) = t; g_purePending = t; }
+     else AskT(slot0, t);
+     MoveCommit(cdGroup,GetTickCount64());
++    if(g_traitsEnabled){
++        const int actual=*(uint16_t*)(me+0x44);
++        g_traits.bind((uintptr_t)me,(uint32_t)g_combatEpoch,actual);
++        g_traits.request(id,GetTickCount64(),traitNewState&&!pure&&!g_atkForce&&!first&&row>=0&&f&&NativeGroup(actual)!=101&&OwnsActor(me));
++    }
+     g_run = { true, id, GetTickCount(), w0, w1, false, kind, 0, GetTickCount(), 0.f, -1.f, 0.f, 0.f }; g_run.none = none; g_run.open = !hi && !none && !roar && g_winOpen; g_run.roar = roar; g_runOn = 1; InterlockedIncrement(&g_blowId); g_pace = none ? 1.6f : roar && type == 780 ? 1.7f : WindPace(type, kind, w0, w1); g_moveHot = row;
+     g_glide[0] = g_vel[0]; g_glide[1] = g_vel[1]; g_glideT = 0.f;
+     g_atkActive = 1; g_atkSavedTeam = -1;                                              // he is the Titans' enemy all the time (DriveOn)
+@@ -3102,6 +3121,7 @@
+ static bool g_locoBreak = false;                             // the recovery after a blow may be cut short by walking off
+ static int g_redoN = 0; static volatile DWORD g_redoT = 0;      // a weapon change that a fall broke off (the old weapon is dissolved, the new one not made yet) begins again as soon as he stands; at most twice (NOTES 57)
+ static void AttackEnd(uint8_t* me) {
++    if(g_traitsEnabled)g_traits.cancel();
+     if(g_staminaEnabled){g_stamina.finish();StaminaPublish();}
+     if (g_barsOn) { g_barsOn = 0; BarsOn(false); }
+     if (g_run.on && g_run.kind == 5) { if (g_run.hit) g_redoN = 0; else if (g_run.seen && g_redoN < 2) { g_redoN++; g_redoT = GetTickCount() + 2500; } }
+@@ -3136,6 +3156,13 @@
+     __try { nd = *(uint8_t**)slot0; if (nd) { cur = *(uint32_t*)nd; clip = *(int*)(nd + 4); } } __except (EXCEPTION_EXECUTE_HANDLER) { nd = nullptr; }
+     const bool pending = g_openW != nullptr; const int type = BaseOf((int)*(uint16_t*)(me + 0x44)); const FormAtk* ff = AtkOf(type);
+     if(g_staminaEnabled){g_stamina.observe(cur,pending);StaminaPublish();}
++    if(g_traitsEnabled){
++        const int actual=*(uint16_t*)(me+0x44);
++        g_traits.bind((uintptr_t)me,(uint32_t)g_combatEpoch,actual);
++        if(NativeGroup(actual)==101||!OwnsActor(me))g_traits=ts_traits::Runtime{};
++        else if(!nd||g_atkForce)g_traits.cancel();
++        else if(g_traits.observe(cur,GetTickCount64(),pending))Log("traits: confirmed defensive move %u for type %d",cur,actual);
++    }
+     const float all = (GetTickCount() - g_run.start) / 1000.f;
+     bool land = false;
+     if (const auto* c = PureExperiment(type)) {
+@@ -5027,6 +5054,7 @@
+     g_panelOn = I("Panel", 1) != 0; g_dmgOn = I("DamageNumbers", 1) != 0;
+     g_audioEnabled = I("TitanAudioListener",0)==1;
+     g_staminaEnabled = I("CombatStamina",0)==1;
++    g_traitsEnabled = I("TitanTraits",0)==1;
+     g_cdIndicators = I("CooldownIndicators",1)!=0; g_cdNumbers = I("CooldownNumbers",1)!=0; g_cdBars = I("CooldownBars",1)!=0;
+     g_thumb = I("HandBite", 1) != 0; g_sceneOn = I("CameraScene", 1) != 0; g_roarOn = I("ArrivalRoar", 0) != 0; g_shakeOn = I("CameraShake", 1) != 0; g_stepShake = I("StepShake", 0) != 0; g_corpseOn = I("BodyStays", 1) != 0; g_plain = I("PlainTransform", 0) != 0;
+     {   char tmp[8] = ""; GetPrivateProfileStringA("TitanShift", "BlowsToKill", "", tmp, sizeof(tmp), ini);          // an ini from an older version: the new keys are added with their defaults and a line of explanation
+--- /dev/null
++++ b/src/project_traits.h
+@@ -0,0 +1,34 @@
++#pragma once
++#include <cstdint>
++namespace ts_traits {
++// Optional mod-side health tuning. Exact native type, not borrowed animation group.
++struct Profile { int type; float armor,regen; };
++static constexpr Profile profiles[] = {
++    {700,1.20f,.65f},{710,1.35f,.85f},{720,.95f,1.10f},{730,1.05f,.90f},
++    {741,1.f,1.f},{750,.85f,1.20f},{760,.90f,1.45f},{761,.90f,1.40f},
++    {762,.90f,1.40f},{763,.90f,1.40f},{764,.90f,1.40f},{770,1.15f,.75f},
++    {775,1.20f,.70f},{780,1.10f,.85f},{790,.85f,1.15f},{890,1.30f,.90f},
++    {891,1.10f,.90f},{893,1.05f,1.05f},{894,1.10f,.95f},{895,.95f,1.15f}
++};
++inline Profile profile(int type) { for(auto p:profiles)if(p.type==type)return p;return {0,1.f,1.f}; }
++struct Skill {std::uint32_t state;std::uint32_t duration;float armor;};
++inline Skill skill(int type,std::uint32_t state) {
++    if((type==741||type==894||type==895)&&state==906540452u)return {state,3500,1.35f}; // hardened fist
++    if((type==710||type==890)&&state==3244639827u)return {state,2500,1.25f}; // armored charge
++    return {0,0,1.f};
++}
++struct Runtime {
++    std::uintptr_t actor=0;std::uint32_t epoch=0;int type=0;
++    Skill pending{},active{};std::uint64_t requestedAt=0,startedAt=0;
++    void bind(std::uintptr_t a,std::uint32_t e,int t) {if(actor!=a||epoch!=e||type!=t){*this=Runtime{};actor=a;epoch=e;type=t;}}
++    void cancel(){pending={};requestedAt=0;}
++    void request(std::uint32_t state,std::uint64_t now,bool allowed){cancel();if(actor&&allowed){pending=skill(type,state);requestedAt=now;}}
++    bool observe(std::uint32_t state,std::uint64_t now,bool transitioning){
++        if(!pending.state)return false;
++        if(now<requestedAt||now-requestedAt>2000){cancel();return false;}
++        if(transitioning||state!=pending.state)return false;
++        active=pending;startedAt=now;cancel();return true;
++    }
++    float armor(std::uint64_t now)const {return profile(type).armor*((active.state&&now>=startedAt&&now-startedAt<active.duration)?active.armor:1.f);}
++};
++}
+--- /dev/null
++++ b/test/project_traits_test.cpp
+@@ -0,0 +1,16 @@
++#include "../src/project_traits.h"
++#include <cassert>
++#include <cmath>
++#include <cstdio>
++#include <set>
++using namespace ts_traits;
++int main(){unsigned checks=0;auto ck=[&](bool b){assert(b);++checks;};auto eq=[](float a,float b){return std::abs(a-b)<.00001f;};
++std::set<int> ids;for(auto p:profiles){ck(ids.insert(p.type).second);ck(p.armor>=.85f&&p.armor<=1.35f);ck(p.regen>=.65f&&p.regen<=1.45f);}ck(ids.size()==20);
++for(int t=0;t<2000;t++){auto p=profile(t);ck((p.type==t&&ids.count(t))||(!p.type&&!ids.count(t)));if(!p.type){ck(eq(p.armor,1));ck(eq(p.regen,1));}for(auto s:{906540452u,3244639827u,123u,0u}){
++    auto k=skill(t,s);bool yes=(s==906540452u&&(t==741||t==894||t==895))||(s==3244639827u&&(t==710||t==890));ck(bool(k.state)==yes);
++    Runtime r;r.bind(1,1,t);r.request(s,100,false);ck(!r.observe(s,101,false));r.request(s,100,true);ck(!r.observe(s,101,true));ck(!r.observe(s^1,101,false));ck(eq(r.armor(101),p.armor));ck(r.observe(s,102,false)==yes);ck(eq(r.armor(102),p.armor*(yes?k.armor:1.f)));ck(!r.observe(s,103,false));
++    ck(eq(r.armor(102+k.duration),p.armor));r.bind(1,2,t);ck(eq(r.armor(103),p.armor)&&!r.active.state&&!r.pending.state);
++}}
++for(auto t:{741,710}){unsigned s=t==741?906540452u:3244639827u;auto k=skill(t,s);for(unsigned i=0;i<3000;i++){Runtime r;r.bind(1,1,t);r.request(s,0xFFFFFFFFull-100,true);auto now=0xFFFFFFFFull-100+i;ck(r.observe(s,now,false)==(i<=2000));ck(eq(r.armor(now),profile(t).armor*(i<=2000?k.armor:1.f)));r.bind(2,1,t);ck(!r.active.state);}}
++Runtime r;r.bind(1,1,741);r.request(906540452u,100,true);r.cancel();ck(!r.observe(906540452u,101,false));r.request(906540452u,100,true);ck(!r.observe(906540452u,99,false));r.bind(0,2,741);r.request(906540452u,100,true);ck(!r.observe(906540452u,101,false));ck(profile(760).regen>profile(741).regen);ck(profile(710).armor>profile(741).armor);ck(profile(894).armor!=profile(895).armor);
++printf("PASS: %u trait profile and confirmed-state lifecycle assertions\n",checks);}

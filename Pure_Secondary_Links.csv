@@ -1,0 +1,17 @@
+type,motion_group,primary_action,row_plus_46,profile_animation_set,interpretation
+500,100,20,201,65283,201 link (meaning/runtime membership unverified)
+501,101,21,201,65283,201 link (meaning/runtime membership unverified)
+502,102,22,65535,65283,no secondary 201 link
+510,110,21,201,65283,201 link (meaning/runtime membership unverified)
+520,120,21,201,65283,201 link (meaning/runtime membership unverified)
+531,103,23,201,65283,201 link (meaning/runtime membership unverified)
+532,104,24,201,65283,201 link (meaning/runtime membership unverified)
+533,105,25,201,65283,201 link (meaning/runtime membership unverified)
+580,115,30,201,65283,201 link (meaning/runtime membership unverified)
+600,111,23,201,65283,201 link (meaning/runtime membership unverified)
+620,112,24,201,65283,201 link (meaning/runtime membership unverified)
+640,113,25,201,65283,201 link (meaning/runtime membership unverified)
+650,106,26,201,65283,201 link (meaning/runtime membership unverified)
+660,107,201,27,65283,no secondary 201 link
+670,108,28,201,65283,201 link (meaning/runtime membership unverified)
+680,109,29,201,65283,201 link (meaning/runtime membership unverified)

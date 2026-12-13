@@ -1,0 +1,3 @@
+PASS: 96050 roster helper assertions (portable only)
+PASS: 68 actual roster/include assertions
+PASS: 180123 portable C++ assertions. Native DLL not compiled or run.

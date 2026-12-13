@@ -1,0 +1,23 @@
+project_actor_identity_test.cpp: PASS: 101292 portable actor-identity assertions
+project_actor_queue_integration_test.cpp: PASS: 19 extracted queue/death integration assertions (synthetic native memory, no native calls)
+project_actor_queue_test.cpp: PASS: 966690 actor queue assertions (identity, duplicates, expiry, capacity, clear, clock regression)
+project_audio_test.cpp: PASS: 576034 audio integration assertions, mock camera and listener
+project_combat_test.cpp: PASS: 92350 combat C++ assertions (ledger, thresholds, input guards)
+project_cooldown_test.cpp: PASS: 3002964 cooldown C++ assertions (actual move rows, timer boundaries, 32-bit rollover, formatting)
+project_effect_integration_test.cpp: PASS: 29 actual effect integration assertions, mock native managers
+project_effect_queue_test.cpp: PASS: 780743 queue bounds, deadlines, priority, rollover, cancellation and hit-stop assertions
+project_inheritance_integration_test.cpp: PASS: 35 extracted kill-credit and capture integration assertions with synthetic native actors
+project_inheritance_test.cpp: PASS: 3020445 exact-roster, unlock, cycle, identity, timeout and capacity assertions
+project_lock_integration_test.cpp: PASS: 37 actual lock integration assertions, synthetic actor lists and OS shims
+project_lock_test.cpp: PASS: 264020 portable lock math, key-edge, range, projection assertions
+project_roster_catalog_test.cpp: PASS: 169205 catalog classification and bounded scan assertions
+project_roster_probe_test.cpp: PASS: actual probe include on synthetic bank: direct snapshot, 16+2 batches, secondary classification, completion, ownership denial and epoch reset
+project_roster_test.cpp: PASS: 1003604 roster helper assertions (portable only)
+project_stamina_test.cpp: PASS: 244300 stamina budget assertions (reservation, observed state, refund, recovery, actor epoch, per-form pricing)
+project_strike_emitter_test.cpp: PASS: 752 actual transformation emitter assertions, synthetic actor and request sink
+project_threat_integration_test.cpp: PASS: 42 actual threat observer and PickTitan integration assertions with synthetic native pools
+project_threat_test.cpp: PASS: 102169 threat ranking, distance, deduplication and sample-schedule assertions
+project_traits_test.cpp: PASS: 104027 trait profile and confirmed-state lifecycle assertions
+project_tuning_test.cpp: PASS: 40081 portable C++ assertions. Native DLL not compiled or run.
+roster_rows_test.cpp: PASS: 2 actual roster/include assertions (0 enabled forms)
+PASS: 22 portable executables (no native Windows/game tests)

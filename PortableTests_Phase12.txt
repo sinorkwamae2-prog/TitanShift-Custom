@@ -1,0 +1,13 @@
+PASS: 102169 threat ranking, distance, deduplication and sample-schedule assertions
+PASS: 42 actual threat observer and PickTitan integration assertions with synthetic native pools
+PASS: 104027 trait profile and confirmed-state lifecycle assertions
+PASS: 244300 stamina budget assertions (reservation, observed state, refund, recovery, actor epoch, per-form pricing)
+PASS: 92350 combat C++ assertions (ledger, thresholds, input guards)
+PASS: 3002964 cooldown C++ assertions (actual move rows, timer boundaries, 32-bit rollover, formatting)
+PASS: 101292 portable actor-identity assertions
+PASS: 264020 portable lock math, key-edge, range, projection assertions
+PASS: 576034 audio integration assertions, mock camera and listener
+PASS: 169205 catalog classification and bounded scan assertions
+PASS: 1003604 roster helper assertions (portable only)
+PASS: 780743 queue bounds, deadlines, priority, rollover, cancellation and hit-stop assertions
+PASS: all existing source files except dllmain.cpp byte-identical to Phase 11; original idle, move tables and keybinds unchanged

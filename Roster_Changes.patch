@@ -1,0 +1,332 @@
+--- migration01/src/dllmain.cpp
++++ roster/src/dllmain.cpp
+@@ -23,6 +23,14 @@
+ #include <dxgi1_4.h>
+ 
+ #include "project_tuning.h"
++#include "project_roster.h"
++static const ts_roster::Candidate* PureExperiment(int type) {
++#ifdef TS_PURE_EXPERIMENT
++    return ts_roster::find(type);
++#else
++    (void)type; return nullptr;
++#endif
++}
+ #include "paths.inc"
+ #define kLogPath   DataPath(kLogName)
+ #define kSpawnPath DataPath("spawn.txt")
+@@ -202,20 +210,25 @@
+     { "female", 720, 2200.f, 22, 0, "FEMALE TITAN (ANNIE)" }, { "beast", 730, 2600.f, 23, 0, "BEAST TITAN (ZEKE)" }, { "ymir", 750, 1500.f, 25, 0, "JAW TITAN (YMIR)" },
+     { "cart", 760, 1300.f, 28, 0, "CART TITAN (PIECK)" }, { "warhammer", 780, 2200.f, 31, 0, "WAR HAMMER TITAN" }, { "jaw", 790, 1700.f, 32, 0, "JAW TITAN (GALLIARD)" },
+ #include "variants.inc"
++#include "project_roster_forms.inc"
+ };
+ static int BaseOf(int type) { for (const ShifterDef& d : kShifters) if (d.type == type && d.base) return d.base; return type; }
+ static volatile float g_camH = 0.f;                         // 0: use the character's own height field
+ static volatile LONG g_native = 1;                          // 1: every form uses its own motion bank (script "native 0|1"); 0 or a failed load: the ordinary Titans' group 101
+ static volatile LONG g_nativeBad = 0;                       // type whose own bank could not be loaded: falls back to group 101
+-static int NativeGroup(int type) { if (g_native && g_nativeBad != type) for (const ShifterDef& d : kShifters) if (d.type == type) return d.group; return 101; }
++static int NativeGroup(int type) { if (const auto* c = PureExperiment(type)) return c->group; if (g_native && g_nativeBad != type) for (const ShifterDef& d : kShifters) if (d.type == type) return d.group; return 101; }
+ static volatile LONG g_shifterType = 741;                      // 0: spawn.txt decides (the Eren); otherwise the type picked with "shifter <name>" / F11
+ static uint8_t* g_tfEren = nullptr;                          // the Titan form created by the transformation
+ static uint8_t* g_spawned = nullptr;                         // the character the last spawn produced
+ // A character that is one of "my" Titan forms: every Eren (740 / 741), plus the character the mod itself created when another shifter type is chosen.
+ // (A natural Armored Titan of the mission is NOT one of mine, so it keeps its AI.)
+ static bool IsShifterChar(uint8_t* ch, uint16_t t) {
++#ifdef TS_PURE_EXPERIMENT
++    return ts_roster::owned(ch, t, g_spawned, g_tfEren, (int)g_shifterType);
++#else
+     if (t == 741 || t == 740) return true;
+     return g_shifterType && t == (uint16_t)g_shifterType && (ch == g_spawned || ch == g_tfEren || ch == g_atkEren);
++#endif
+ }
+ static volatile LONG g_passive = 1;   // 1: every Titan form of mine (Eren 740 / 741, or the chosen shifter) is made to forget its target before each update
+ static volatile LONG g_protect = 1;   // 1: the player's Scout is refilled to full health each update
+@@ -746,12 +759,14 @@
+ static float g_spawnGapM = 18.f;
+ static uint16_t SetTypeGroup(uint16_t type, uint16_t group);   // defined with the other table helpers below
+ static uint16_t TypeGroup(uint16_t type);
++static bool PureNativeRowsMatch(int type);
+ 
+ static void DoSpawn(void* pool) {
+     g_spawned = nullptr;
+     g_stage = 0;
+     g_excCode = 0;
+     if (pool != g_spawnPool) { g_spawnWhy = "the spawner's pool is not the player's pool"; return; }
++    if (PureExperiment(g_spawnType) && (!PureNativeRowsMatch(g_spawnType) || g_spawnGroup)) { g_spawnWhy = "pure candidate native rows changed; spawn refused"; return; }
+     __try {
+         g_stage = 1;
+         uint8_t* c = ((AllocFn)(g_base + kRvaAlloc))(pool, 1);
+@@ -1154,7 +1169,10 @@
+         if (!rm) { g_natWhy = "no resource manager"; return; }
+         const uint8_t st = *(rm + 0xb4);
+         if (*(int*)(rm + 0xa8) == 4 || (st & 0x1a)) { g_natWhy = "the loader is busy"; return; }
+-        g_natStage = 1; SetTypeGroup(g_natType, g_natGroup);
++        g_natStage = 1;
++        if (const auto* c = PureExperiment(g_natType)) {
++            if (g_natGroup != c->group || !PureNativeRowsMatch(g_natType)) { g_natWhy = "pure candidate rows mismatch"; return; }
++        } else SetTypeGroup(g_natType, g_natGroup);
+         g_natStage = 2; ((PreType4Fn)(g_base + kRvaPreType))(g_natType, 0xffff, 0xff, 0);
+         g_natStage = 3; ((PreType4Fn)(g_base + kRvaFullPreload))(g_natType, 0xffff, 0xff, 1);
+         g_natStage = 4; *(rm + 0xb4) |= 2;
+@@ -2001,7 +2019,7 @@
+         if (n >= 3 && grp >= 1 && grp < 500) g_spawnGroup = grp;
+         fclose(f);
+     }
+-    if (g_shifterType) { type = (int)g_shifterType; g_spawnGroup = NativeGroup(type); }          // a shifter chosen with "shifter <name>" / F11 overrides spawn.txt
++    if (g_shifterType) { type = (int)g_shifterType; g_spawnGroup = PureExperiment(type) ? 0 : NativeGroup(type); }          // a shifter chosen with "shifter <name>" / F11 overrides spawn.txt
+     return type;
+ }
+ 
+@@ -2181,8 +2199,15 @@
+     }
+     return own ? (all ? 2 : 1) : 0;
+ }
++static bool PureNativeRowsMatch(int type) {
++    const auto* c = PureExperiment(type); if (!c) return false;
++    __try { uint16_t model = 0; const uint16_t profile = ProfileOfType((uint16_t)type);
++        return ModelOf(profile, &model) && ts_roster::matches(*c, type, TypeGroup((uint16_t)type), profile, model);
++    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
++}
+ static bool NativeLoad(int type, int group) {
+     uint8_t* rm = Manager(); if (!rm || !g_poolHooked) return false;
++    if (PureExperiment(type) && !PureNativeRowsMatch(type)) { Log("pure candidate: native profile mismatch"); return false; }
+     if (type == kTypeFalco) SetTypeGroup((uint16_t)type, (uint16_t)group); const uint16_t profile = ProfileOfType((uint16_t)type);
+     Log("native load: type %d, own motion group %d (bank %s), profile %u, loader state 0x%02x", type, group, BankLoaded(group) ? "already loaded" : "not loaded", (unsigned)profile, (unsigned)*(rm + 0xb4));
+     const DWORD t0 = GetTickCount();
+@@ -2203,7 +2228,7 @@
+         const Entry e = FindEntry(set, profile);
+         if (!(*(rm + 0xb4) & 2) && BankLoaded(group) && e.found && e.loaded) {
+             if (!bankAt) bankAt = GetTickCount(); const int mr = ModelsReady(profile);
+-            if (mr == 2 || (mr == 1 && GetTickCount() - bankAt > 6000)) { ok = true; break; }
++            if (mr == 2 || (!PureExperiment(type) && mr == 1 && GetTickCount() - bankAt > 6000)) { ok = true; break; }
+             if (GetTickCount() - bankAt > 25000) { Log("native load: the 3D model of profile %u does not arrive", (unsigned)profile); break; }
+         }
+         if (!(*(rm + 0xb4) & 2) && GetTickCount() - t0 > 3000 && !BankLoaded(group)) break;
+@@ -2214,6 +2239,12 @@
+ static void AsyncPreloadTest() {
+     const int type = ReadSpawnType();
+     if (!SpawnerRuns()) { Log("preload: no battle is running (or the game is paused), game mode %d, nothing loaded", GameMode()); return; }
++    if (PureExperiment(type)) {
++        InterlockedExchange(&g_preloadOk, 0);
++        if (NativeLoad(type, NativeGroup(type))) InterlockedExchange(&g_preloadOk, 1);
++        else Log("pure candidate: preload failed; no fallback to another bank");
++        return;
++    }
+     if (g_shifterType && NativeGroup(type) != 101) {
+         if (NativeLoad(type, NativeGroup(type))) { InterlockedExchange(&g_preloadOk, 1); return; }
+         InterlockedExchange(&g_nativeBad, type);
+@@ -2531,6 +2562,36 @@
+     } __except (EXCEPTION_EXECUTE_HANDLER) {}
+     return 0;
+ }
++static uint64_t PureDirectTransition(uint8_t* slot0, const ts_roster::Candidate& candidate, uint32_t want) {
++    __try {
++        uint8_t* node = *(uint8_t**)slot0; if (!node || *(uint64_t*)(slot0 + 0x98)) return 0;
++        uint8_t* list = *(uint8_t**)(node + 0xd0); if (!list) return 0;
++        uint8_t** b = *(uint8_t***)(list + 8), **e = *(uint8_t***)(list + 0x10);
++        if (!b || e <= b || e - b > 3000) return 0;
++        for (; b != e; ++b) {
++            uint8_t* t = *b, *target = t ? *(uint8_t**)(t + 0xd8) : nullptr;
++            if (!target || *(uint32_t*)target != want || !ts_roster::approvedState(candidate, want, *(int*)(target + 4))) continue;
++            if ((*(uint64_t*)(t + 0x20) & 0x100000402ull) || *(uint16_t*)(t + 0xb8) != 0xffff || *(float*)(t + 0x14) > 0.f) continue;
++            // Reject known paired, boss-camera or QTE actions rather than editing a shared bank.
++            bool allowed = true;
++            for (int offset : {0x120, 0x128}) {
++                uint8_t* l = *(uint8_t**)(target + offset); if (!l) continue;
++                uint8_t** x = *(uint8_t***)(l + 8), **z = *(uint8_t***)(l + 0x10);
++                if (!x && !z) continue;
++                if (!x || !z || z < x || z - x > 400) { allowed = false; break; }
++                for (; x != z; ++x) {
++                    if (!*x) { allowed = false; break; }
++                    if (offset == 0x128) { if (*(*x + 8) == 2) { allowed = false; break; } }
++                    else { const uint16_t a = *(uint16_t*)(*x + 0x56); if (a == 0xe7 || a == 0x1e || a == 0x56 || a == 0x57 || a == 0x3e || a == 0x25) { allowed = false; break; } }
++                }
++                if (!allowed) break;
++            }
++            if (allowed) return (uint64_t)t;
++        }
++    } __except (EXCEPTION_EXECUTE_HANDLER) {}
++    return 0;
++}
++static uint64_t g_purePending = 0;
+ static bool AnimTValid(uint64_t t, uint32_t want) {
+     __try { uint8_t* tg = *(uint8_t**)(t + 0xd8); return tg && *(uint32_t*)tg == want; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+ }
+@@ -2560,6 +2621,7 @@
+ struct FormAtk { int type; float reach; AtkMove m[kMoves]; };
+ static const FormAtk kAtk[] = {
+ #include "attacks.inc"
++#include "project_roster_attacks.inc"
+ };
+ // What a blow does when the bank does not say it (or not well enough), by clip so that the game's own weapon twins of a state are covered too. mode 0: whatever the body or the weapon sweeps, 1: a shot along the heading,
+ // 2: everything around. weapon / make: the clip forms this weapon from `make` s on unless it is in his hand already.
+@@ -2896,10 +2958,18 @@
+         if (!id) id = m.ids[g_comboIx[row]++ % n];
+     }
+     if (!id) { if (f || first) return false; id = 2010125; }                                // ordinary Titan set: reach and grab
+-    const uint64_t t = FindTransitionTo(slot0, id);
++    const auto* pure = PureExperiment(type);
++    const uint64_t t = pure ? PureDirectTransition(slot0, *pure, id) : FindTransitionTo(slot0, id);
+     if (!t) { Log("attack: no way into state %u from here", id); return false; }
+     if (f && row >= 0 && row < kMoves && !strcmp(f->m[row].name, "Berserk")) BerserkStart();
+     float w0 = 0.45f, w1 = 0.9f; const HitInfo* hi = nullptr; __try { hi = HitOf(type, *(int*)(*(uint8_t**)(t + 0xd8) + 4), id); } __except (EXCEPTION_EXECUTE_HANDLER) {}
++    if (const auto* c = PureExperiment(type)) {
++        uint8_t* target = *(uint8_t**)(t + 0xd8);
++        if (g_atkForce || first || !target || !ts_roster::approvedState(*c, id, *(int*)(target + 4)) ||
++            !NodeWindow(target, &w0, &w1) || !ts_roster::hitWindow(w0, w1, g_winOpen)) {
++            Log("pure candidate: rejected state %u or unbounded/missing hit window", id); return false;
++        }
++    }
+     bool none = false; if (hi) { w0 = hi->w0; w1 = hi->w1; none = w0 < 0.f; } else if (!NodeWindow(*(uint8_t**)(t + 0xd8), &w0, &w1)) none = f && kind < 4; if (none) { w0 = 1.5f; w1 = 1.6f; }
+     float r0 = 0.f, r1 = 0.f; const bool roar = kind == 4 && NodeRoar(*(uint8_t**)(t + 0xd8), &r0, &r1); if (roar) { w0 = r0; w1 = r1; none = false; if (type != 780 && r0 > 1.45f) g_askStart = r0 - 1.35f; }      // he breathes in for a good second, no longer (the War Hammer Titan makes her weapon first)
+     if (w0 > (BaseOf(type) == 700 ? 40.f : 12.f)) { w0 = 0.6f; w1 = 1.2f; }
+@@ -2907,12 +2977,15 @@
+     else if (BaseOf(type) != 700 && !g_atkForce && kind != 4 && !none) {                                  // very long wind-ups (the War Hammer's special strikes 5.8 s into its clip): begin late enough that the blow lands in time
+         const bool wh = type == 780; const float at = w0 + (w1 - w0) * 0.35f, want = wh ? (kind == 1 ? 0.55f : kind == 2 ? 0.90f : 1.25f) : kind == 1 ? 1.0f : kind == 2 ? 1.6f : 2.6f, full = at - want * (wh ? 2.1f : 1.35f), late = hi && hi->make > 0.f && g_wpn != hi->wpn ? (std::min)(full, hi->make) : full; if (late > 0.15f) g_askStart = late;
+     }
++    if (pure) g_askStart = -1.f; // keep native clip start
+     if (first) { BarsOn(true); g_barsOn = 1; } else if (g_barsOn) { g_barsOn = 0; BarsOn(false); }
+-    AskT(slot0, t);
++    if (pure) { *(uint64_t*)(slot0 + 0x98) = t; g_purePending = t; }
++    else AskT(slot0, t);
+     g_run = { true, id, GetTickCount(), w0, w1, false, kind, 0, GetTickCount(), 0.f, -1.f, 0.f, 0.f }; g_run.none = none; g_run.open = !hi && !none && !roar && g_winOpen; g_run.roar = roar; g_runOn = 1; InterlockedIncrement(&g_blowId); g_pace = none ? 1.6f : roar && type == 780 ? 1.7f : WindPace(type, kind, w0, w1); g_moveHot = row;
+     g_glide[0] = g_vel[0]; g_glide[1] = g_vel[1]; g_glideT = 0.f;
+     g_atkActive = 1; g_atkSavedTeam = -1;                                              // he is the Titans' enemy all the time (DriveOn)
+     const bool shot = hi && (hi->mode == 1 || hi->mode >= 3), aim = ChooseHeading(me, kind >= 4 || (hi && hi->mode == 2) ? 0.f : shot ? 25000.f : (hi ? hi->reach : f ? f->reach : 1500.f) * 1.5f, shot); g_lunge = kind >= 4 || none || hi && hi->mode ? 0.f : (f ? f->reach : 1500.f) * (g_camRun || g_speedNow > 1500.f ? 0.85f : 0.50f);
++    if (PureExperiment(type)) { g_lunge = 0.f; g_pace = 1.f; }
+     Log(none ? "attack: %s, state %u, the blow follows later (%.1f, %.1f), speed %.2f%s" : "attack: %s, state %u, hit window %.2f - %.2f s, speed %.2f%s", row >= 0 && row < kMoves && f && f->m[row].ids[0] && !g_atkForce ? f->m[row].name : roar ? "Roar" : "test", id, w0, w1, g_pace, aim ? ", aimed at a Titan" : "");
+     return true;
+ }
+@@ -2921,7 +2994,7 @@
+ static void AttackEnd(uint8_t* me) {
+     if (g_barsOn) { g_barsOn = 0; BarsOn(false); }
+     if (g_run.on && g_run.kind == 5) { if (g_run.hit) g_redoN = 0; else if (g_run.seen && g_redoN < 2) { g_redoN++; g_redoT = GetTickCount() + 2500; } }
+-    g_run.on = false; g_runOn = 0; g_pace = 1.f; g_headDone = true; g_moveHot = -1;
++    g_purePending = 0; g_run.on = false; g_runOn = 0; g_pace = 1.f; g_headDone = true; g_moveHot = -1;
+     if (g_atkActive) {                                          // the Scout always stands on the same side as his Titan: the blows of the form really hurt everything on the other side
+         g_atkActive = 0; ClearTarget(me);
+         if (g_atkSavedTeam >= 0) { SetTeam(me, g_atkSavedTeam); if (g_playerChar) SetTeam(g_playerChar, g_atkSavedTeam); }
+@@ -2951,6 +3024,25 @@
+     const bool pending = g_openW != nullptr; const int type = BaseOf((int)*(uint16_t*)(me + 0x44)); const FormAtk* ff = AtkOf(type);
+     const float all = (GetTickCount() - g_run.start) / 1000.f;
+     bool land = false;
++    if (const auto* c = PureExperiment(type)) {
++        // Do not transfer hit credit across an unknown follow-up, rest or paired state.
++        if (!nd || pending || cur != g_run.id || !ts_roster::approvedState(*c, cur, clip)) {
++            if (g_run.seen || all > 0.7f) {
++                if (g_purePending && *(uint64_t*)(slot0 + 0x98) == g_purePending) *(uint64_t*)(slot0 + 0x98) = 0;
++                g_purePending = 0; AttackEnd(me); return false;
++            }
++            return true;
++        }
++        if (!g_run.seen) { g_run.seen = cur; g_purePending = 0; }
++        const float clock = ClipT(slot0);
++        if (!(clock >= 0.f && clock <= 15.f) || all > 20.f) { AttackEnd(me); return false; }
++        if (!g_run.hit && clock >= g_run.w0 && clock <= g_run.w1) {
++            g_run.hit = true;
++            // Native damage only for now. Do not synthesize a second hit before native attribution is established.
++        }
++        if (clock > g_run.w1 + 0.15f) { AttackEnd(me); return false; }
++        return true;
++    }
+     if (nd && !pending && cur != g_run.seen) {
+         const bool rest = clip >= 5000 && clip < 6000;
+         if (!g_run.seen && cur != g_run.id && rest) { if (all > 0.7f) { Log("attack: state %u was not taken (still in %u)", g_run.id, cur); AttackEnd(me); return false; } return true; }
+@@ -3208,6 +3300,7 @@
+ }
+ static void LocoStart(int type) {
+     LocoRestore(); SlowGate(false);
++    if (PureExperiment(type)) { g_loco = nullptr; Log("pure candidate: native movement only"); return; }
+     g_loco = nullptr; for (const LocoDef& d : kLoco) if (d.type == BaseOf(type)) g_loco = &d;
+     const int group = NativeGroup(type);
+     if (!g_loco || group == 101) { g_loco = nullptr; Log("walk control: type %d uses the ordinary Titan set", type); return; }
+@@ -3572,7 +3665,7 @@
+             {                                                                           // running: the walk animation's own speed is boosted by shifting the records a little further each frame
+                 static LONGLONG lastQ = 0; LARGE_INTEGER q, fq; QueryPerformanceCounter(&q); QueryPerformanceFrequency(&fq);
+                 const double dt = lastQ ? (double)(q.QuadPart - lastQ) / (double)fq.QuadPart : 0.0; lastQ = q.QuadPart;
+-                if (moving && run && !g_loco && g_boostCmS > 0 && dt > 0.0 && dt < 0.1 && !g_atkActive) {
++                if (moving && run && !g_loco && !PureExperiment(g_driveType) && g_boostCmS > 0 && dt > 0.0 && dt < 0.1 && !g_atkActive) {
+                     uint8_t* rec = *(uint8_t**)(ctl + 0x2f8);
+                     if (rec && *(uintptr_t*)rec == g_base + kRvaMotionVt) {
+                         const float e = (float)(g_boostCmS * dt), dd[3] = { dir[0] * e, 0.f, dir[1] * e };
+@@ -3686,7 +3779,7 @@
+     g_driveChar = eren->b; g_playerChar = p->b; g_atkEren = eren->b; g_atkTarget = nullptr; g_atkHeld = 0; g_atkActive = 0; g_atkSavedTeam = -1; g_run = {}; g_runOn = 0; g_want = 0;
+     g_driveFrames = g_freezeFrames = g_inputFaults = g_pinFrames = 0;
+     g_ringHead = 0;
+-    g_savedTeam = -1; g_wpn = 0; g_roarAsk = 0; g_poiseT = (LONG)GetTickCount(); g_aimTgt = nullptr; if (g_driveTeam < 0) g_driveTeam = 0;      // he belongs to the Scouts' side: the Titans fight him, his squad does not
++    g_purePending = 0; g_savedTeam = -1; g_wpn = 0; g_roarAsk = 0; g_poiseT = (LONG)GetTickCount(); g_aimTgt = nullptr; if (g_driveTeam < 0) g_driveTeam = 0;      // he belongs to the Scouts' side: the Titans fight him, his squad does not
+     if (g_driveTeam >= 0) g_savedTeam = SetTeam(eren->b, g_driveTeam);
+     g_follow = eren->b;
+     LocoStart((int)CharType(eren->b));
+@@ -3837,7 +3930,9 @@
+             if (ErenAlive(e)) { uint8_t* ctl = *(uint8_t**)(e + 0xb00); if (*(uintptr_t*)ctl == g_base + kRvaControllerVt) break; }
+             Sleep(30);
+         }
+-        if (!ErenAlive(e)) { Log("transform: the new Eren never became active"); break; }
++        if (!ErenAlive(e) || (PureExperiment(me->type) && (!body || g_stage != 5 || CharType(e) != me->type))) {
++            Log("transform: character never became active or experimental body missing"); if (PureExperiment(me->type)) { RequestDespawn(e); g_spawned = nullptr; } break;
++        }
+         g_tfEren = e;
+         InterlockedExchange(&g_hideDepth, g_hideDefault);
+         g_parkOff[0] = g_parkOff[1] = 0.f; g_trailN = g_trailHead = 0; g_trailPrevY = 1e9f;       // trail parking: no offset, the footsteps start now
+@@ -3848,14 +3943,18 @@
+         if (g_playerChar) { SetTeam(g_playerChar, 1); g_scoutTeamSaved = 0; }   // the Titans no longer see the Scout as an enemy (the Scout is always team 0 in a normal mission, even if a copy of the mod that was swapped out left him on 1)
+         Log("transform: the Scout follows the Titan's trail %ld cm behind, on the ground (hide %ld), his team %d -> 1", (long)g_parkBack, (long)-g_hideDepth, g_scoutTeamSaved);
+         InterlockedExchange(&g_transformed, 1); g_hpFor = nullptr; g_hpRevertReq = 0; g_bUntil = 0;
+-        if (g_roarOn) { const uint32_t rs = RoarState(NativeGroup((int)*(uint16_t*)(e + 0x44))); InterlockedExchange(&g_roarAsk, (LONG)rs); Log(rs ? "transform: he roars as soon as he stands (state %u)" : "transform: no roar found for this form", rs); }
++        if (g_roarOn && !PureExperiment(me->type)) { const uint32_t rs = RoarState(NativeGroup((int)*(uint16_t*)(e + 0x44))); InterlockedExchange(&g_roarAsk, (LONG)rs); Log(rs ? "transform: he roars as soon as he stands (state %u)" : "transform: no roar found for this form", rs); }
+         g_anchorTall = 0.80f * (g_camH > 0.f ? g_camH : 2200.f); g_anchorChar = e;
+         g_sceneLast[3] = 0.f; SceneGo(3, e, me->type, me->camH);
+         if (BaseOf(me->type) == 700 && g_nukeM > 0) StrikeNuke(e, me->camH); else StrikeBody(e, me->camH, me->type); Shake(0.030f * (g_camH > 0.f ? g_camH : 2200.f));
+         Log("transform: DONE. You are the %s (%p, type %u). F10 changes back.", g_shifterType && g_shifterType != 741 ? "Titan form" : "Eren", e, (unsigned)*(uint16_t*)(e + 0x44));
+         { char t[160]; const char* nm = "Eren"; for (const ShifterDef& d : kShifters) if (d.type == (int)*(uint16_t*)(e + 0x44)) nm = d.name; _snprintf_s(t, sizeof(t), _TRUNCATE, "Titan mod: you are the %s - %s changes back", nm, g_keyTfN); Cue(1, 0, t); }
+     } while (false);
+-    if (!g_transformed) { SceneEnd(); ArmRelease(); SlowGate(false); } else g_armMode = 0;
++    if (!g_transformed) { SceneEnd(); ArmRelease(); SlowGate(false);
++#ifdef TS_PURE_EXPERIMENT
++        g_spawned = nullptr; g_tfEren = nullptr;
++#endif
++    } else g_armMode = 0;
+     g_tcUntil = GetTickCount() + 6000;
+     TfMarkDone();
+     InterlockedExchange(&g_tfBusy, 0);
+@@ -3882,7 +3981,7 @@
+     Log("transform: REVERT");
+     g_anchorTall = 0.80f * (g_camH > 0.f ? g_camH : 2200.f); g_anchorChar = g_tfEren;
+     uint8_t* e = g_tfEren; const float H = g_camH > 0.f ? g_camH : 2200.f; uint16_t eType = 0; __try { if (e) eType = *(uint16_t*)(e + 0x44); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+-    const bool stays = !scene && g_corpseOn && EffMgr() && ErenAlive(e);      // the body stays behind, falls and fades (corpse.inc)
++    const bool stays = !scene && g_corpseOn && !PureExperiment(eType) && EffMgr() && ErenAlive(e);      // the body stays behind, falls and fades (corpse.inc)
+     if (!scene) { StrikeOff(e, H, !stays); Sleep(90); }
+     float ex = 0, ey = 0, ez = 0, fx = 0, fz = 1;
+     __try {
+@@ -3913,6 +4012,9 @@
+         else Log("transform: the Eren was removed by the game (%.2f s)", (GetTickCount() - t0) / 1000.0);
+     }
+     g_tfEren = nullptr; g_hpFor = nullptr; g_bUntil = 0;
++#ifdef TS_PURE_EXPERIMENT
++    g_spawned = nullptr;
++#endif
+     InterlockedExchange(&g_transformed, 0);
+     if (g_cdSec > 0 && !scene) g_cdUntil = (GetTickCount() + (DWORD)g_cdSec * 1000u) | 1u;
+     InterlockedExchange(&g_tfBusy, 0);
+@@ -3939,6 +4041,9 @@
+     g_scoutTeamSaved = -1;
+     if (scoutWith) MoveCharTo(sc, lx, ly + 100.f, lz);
+     g_tfEren = nullptr; g_hpFor = nullptr; g_bUntil = 0;
++#ifdef TS_PURE_EXPERIMENT
++    g_spawned = nullptr;
++#endif
+     InterlockedExchange(&g_transformed, 0);
+     if (g_cdSec > 0) g_cdUntil = (GetTickCount() + (DWORD)g_cdSec * 1000u) | 1u;
+ }
+@@ -3954,6 +4059,9 @@
+     g_scoutTeamSaved = -1;
+     if (e) RequestDespawn(e);
+     g_tfEren = nullptr;
++#ifdef TS_PURE_EXPERIMENT
++    g_spawned = nullptr;
++#endif
+     InterlockedExchange(&g_transformed, 0);
+ }
+ 

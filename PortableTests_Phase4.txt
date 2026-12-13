@@ -1,0 +1,9 @@
+PASS: 92350 combat C++ assertions (ledger, thresholds, input guards)
+PASS: 582400 isolated binary/source weight comparisons
+PASS: 92000 isolated binary/source threshold comparisons
+PASS: 101292 portable actor-identity assertions
+PASS: 1003604 roster helper assertions (portable only)
+PASS: 180123 portable C++ assertions. Native DLL not compiled or run.
+PASS: 2 actual roster/include assertions (0 enabled forms)
+PASS: 101 actual roster/include assertions (2 enabled forms)
+PASS: 850 actual roster/include assertions (16 enabled forms)

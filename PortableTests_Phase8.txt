@@ -1,0 +1,14 @@
+PASS: 576034 audio integration assertions, mock camera and listener
+PASS: 40081 portable C++ assertions. Native DLL not compiled or run.
+PASS: 264020 portable lock math, key-edge, range, projection assertions
+PASS: 101292 portable actor-identity assertions
+PASS: 92350 combat C++ assertions (ledger, thresholds, input guards)
+PASS: 3002964 cooldown C++ assertions (actual move rows, timer boundaries, 32-bit rollover, formatting)
+PASS: 1003604 roster helper assertions (portable only)
+PASS: 37 actual lock integration assertions, synthetic actor lists and OS shims
+PASS: 780743 queue bounds, deadlines, priority, rollover, cancellation and hit-stop assertions
+PASS: 29 actual effect integration assertions, mock native managers
+PASS: 752 actual transformation emitter assertions, synthetic actor and request sink
+PASS: PaceWrite exactly matches upstream 1.1.4; no custom idleRate references in src; prior experimental Pure Titan rate guard retained.
+PASS: listener entry signature matches exact AOT3.exe at RVA 0x348cf90.
+PASS: no changes to locomotion definitions, hand-bite pose source, roster, attack table or pace.bin in this checkpoint.

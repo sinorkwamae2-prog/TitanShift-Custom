@@ -1,0 +1,4 @@
+PASS: 16 exact character/profile/model/group links; 11 distinct action tables; 2566 per-profile state/clip rows; 8 prior attack candidate pairs.
+AOT3.exe 7025ed923ee5561d4102f3bcb33739039347076d05e8f7625da41d4d374fee13
+data0.arc 1085370f2063325fe3f5fa5a5b1cd5cc2624957efad4a482a39abf3c394908eb
+data3.arc 14a715e74eef0155fd796b853eeb3162bc72d7357db6a6d1a94ecf65eee48edc

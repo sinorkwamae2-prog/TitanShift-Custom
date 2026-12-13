@@ -1,0 +1,4 @@
+PASS: 966690 actor queue assertions (identity, duplicates, expiry, capacity, clear, clock regression)
+PASS: 19 extracted queue/death integration assertions (synthetic native memory, no native calls)
+PASS: all 20 previous portable test executables rerun successfully.
+PASS: only dllmain.cpp and project_actor_queue.h changed in src compared with Phase 13; original idle, motion, input and other modules byte-identical.
